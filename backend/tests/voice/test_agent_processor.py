@@ -842,3 +842,120 @@ def test_cleanup_flushes_response_end_frame_of_cancelled_inference():
     asyncio.run(run())
     assert any(isinstance(f, LLMFullResponseStartFrame) for f in pushed)
     assert any(isinstance(f, LLMFullResponseEndFrame) for f in pushed)
+
+
+def _recording_stream(received: list[str], hold: asyncio.Event, *, block_before_first_chunk: bool):
+    """Stream stand-in that records each message; the first call parks on
+    `hold` either before or after yielding its first chunk."""
+
+    def factory(sid, msg, **kwargs):
+        received.append(msg)
+        first_call = len(received) == 1
+
+        async def gen():
+            if first_call and block_before_first_chunk:
+                await hold.wait()
+            yield f"回覆：{msg}"
+            if first_call and not block_before_first_chunk:
+                await hold.wait()
+
+        return gen()
+
+    return factory
+
+
+async def _drain():
+    for _ in range(5):
+        await asyncio.sleep(0)
+
+
+async def _settle(proc):
+    if proc._inference_task is not None:
+        await asyncio.wait_for(proc._inference_task, 1)
+
+
+def test_transcript_cut_before_reply_started_is_merged_into_next():
+    """VAD cut "我欲去" off mid-sentence and the agent hasn't answered yet: the
+    cancelled turn is never persisted, so the next fragment must carry it or
+    the agent only ever sees "斗六車站"."""
+    received: list[str] = []
+    hold = asyncio.Event()
+    proc = _FakeProcessor("sess-1", None)
+
+    async def run():
+        fake = _recording_stream(received, hold, block_before_first_chunk=True)
+        with patch("api.chat.respond_in_session_stream", fake):
+            await proc.process_frame(TranscriptionFrame("我欲去", "user", "t1"), DIRECTION)
+            await _drain()
+            assert not proc._inference_state.started
+            await proc.process_frame(TranscriptionFrame("斗六車站", "user", "t2"), DIRECTION)
+            await _drain()
+            await _settle(proc)
+
+    asyncio.run(run())
+    assert received == ["我欲去", "我欲去斗六車站"]
+
+
+def test_transcript_after_reply_started_is_not_merged():
+    """Once the reply went out to TTS the next utterance is a barge-in, not the
+    rest of the sentence."""
+    received: list[str] = []
+    hold = asyncio.Event()
+    proc = _FakeProcessor("sess-1", None)
+
+    async def run():
+        fake = _recording_stream(received, hold, block_before_first_chunk=False)
+        with patch("api.chat.respond_in_session_stream", fake):
+            await proc.process_frame(TranscriptionFrame("你好", "user", "t1"), DIRECTION)
+            await _drain()
+            assert proc._inference_state.started
+            await proc.process_frame(TranscriptionFrame("閣再講一擺", "user", "t2"), DIRECTION)
+            await _drain()
+            await _settle(proc)
+
+    asyncio.run(run())
+    assert received == ["你好", "閣再講一擺"]
+
+
+def test_transcript_after_finished_turn_is_not_merged():
+    received: list[str] = []
+    hold = asyncio.Event()
+    hold.set()
+    proc = _FakeProcessor("sess-1", None)
+
+    async def run():
+        fake = _recording_stream(received, hold, block_before_first_chunk=True)
+        with patch("api.chat.respond_in_session_stream", fake):
+            await proc.process_frame(TranscriptionFrame("我欲去斗六", "user", "t1"), DIRECTION)
+            await _settle(proc)
+            await proc.process_frame(TranscriptionFrame("多謝", "user", "t2"), DIRECTION)
+            await _settle(proc)
+
+    asyncio.run(run())
+    assert received == ["我欲去斗六", "多謝"]
+
+
+def test_merge_chains_across_three_fragments():
+    received: list[str] = []
+    hold = asyncio.Event()
+    proc = _FakeProcessor("sess-1", None)
+
+    def fake(sid, msg, **kwargs):
+        received.append(msg)
+
+        async def gen():
+            if msg != "我欲去斗六車站":
+                await hold.wait()
+            yield f"回覆：{msg}"
+
+        return gen()
+
+    async def run():
+        with patch("api.chat.respond_in_session_stream", fake):
+            for text in ("我欲去", "斗六", "車站"):
+                await proc.process_frame(TranscriptionFrame(text, "user", "t"), DIRECTION)
+                await _drain()
+            await _settle(proc)
+
+    asyncio.run(run())
+    assert received == ["我欲去", "我欲去斗六", "我欲去斗六車站"]

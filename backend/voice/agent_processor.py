@@ -51,12 +51,16 @@ class _ResponseState:
     Passed explicitly into `_run_agent_inference` (not read off `self`) so a
     cancelled task and the task replacing it never race over the same flag —
     each in-flight call owns its own instance.
+
+    `text` is the user input this call answers, so a later transcript can
+    prepend it when this call is cancelled before replying.
     """
 
-    __slots__ = ("started",)
+    __slots__ = ("started", "text")
 
-    def __init__(self) -> None:
+    def __init__(self, text: str = "") -> None:
         self.started = False
+        self.text = text
 
 
 class TaigiBusAgentProcessor(FrameProcessor):
@@ -247,15 +251,22 @@ class TaigiBusAgentProcessor(FrameProcessor):
             # rather than relying on BargeInProcessor, whose _bot_speaking gate
             # may not have fired yet.
             if self._inference_task and not self._inference_task.done():
-                state_was_started = bool(self._inference_state and self._inference_state.started)
+                previous = self._inference_state
+                state_was_started = bool(previous and previous.started)
                 await self._cancel_inference_task()
                 if state_was_started:
                     _log.info("Cancelling in-flight response that already pushed frames; sending InterruptionFrame")
                     await self.push_frame(InterruptionFrame(), direction)
+                elif previous and not previous.started:
+                    # A pause cut the sentence before any reply went out. The
+                    # cancelled turn is never persisted (save happens only after
+                    # the stream completes), so carry its words into this one.
+                    text = previous.text + text
+                    _log.info("Merged cut-off transcript: %s", text)
 
             if self._closing:
                 return
-            state = _ResponseState()
+            state = _ResponseState(text)
             coroutine = self._run_agent_inference(text, direction, state)
             try:
                 task = self.create_task(coroutine)
