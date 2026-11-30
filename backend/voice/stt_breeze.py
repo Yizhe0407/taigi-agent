@@ -91,10 +91,13 @@ class BreezeSTTService(SegmentedSTTService):
         await super()._handle_user_started_speaking(frame)
 
     async def _handle_user_stopped_speaking(self, frame: VADUserStoppedSpeakingFrame):
-        # The parent's `_user_speaking` stays True until _end_turn, so it keeps
-        # buffering through the pause instead of trimming to its 1 s pre-roll.
         self._vad_speaking = False
         self._pending_stop = frame
+        # STTService just cleared the `_user_speaking` flag it shares with the
+        # parent; with it False the parent trims the buffer to the last 1 s,
+        # dropping the head of the sentence during this pause. _end_turn
+        # clears it for real.
+        self._user_speaking = True
         state, _ = await self._turn.analyze_end_of_turn()
         if state == EndOfTurnState.COMPLETE:
             await self._end_turn()

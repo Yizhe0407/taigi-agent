@@ -177,17 +177,69 @@ def _pcm(tag: int) -> bytes:
     return bytes([tag, 0]) * 1600  # 0.1 s of 16 kHz int16
 
 
-async def _speak(svc, tag: int):
+async def _speak(svc, tag: int, frames: int = 1):
+    """Mirror pipecat's dispatch: STTService's VAD handler runs before
+    SegmentedSTTService's, and both touch the shared `_user_speaking`."""
     from pipecat.frames.frames import InputAudioRawFrame, VADUserStartedSpeakingFrame
 
-    await svc._handle_user_started_speaking(VADUserStartedSpeakingFrame(start_secs=0.2))
-    await svc.process_audio_frame(InputAudioRawFrame(_pcm(tag), 16000, 1), None)
+    frame = VADUserStartedSpeakingFrame(start_secs=0.2)
+    await svc._handle_vad_user_started_speaking(frame)
+    await svc._handle_user_started_speaking(frame)
+    for _ in range(frames):
+        await svc.process_audio_frame(InputAudioRawFrame(_pcm(tag), 16000, 1), None)
 
 
-async def _pause(svc):
+async def _pause(svc, frames: int = 1):
     from pipecat.frames.frames import InputAudioRawFrame, VADUserStoppedSpeakingFrame
 
-    await svc._handle_user_stopped_speaking(VADUserStoppedSpeakingFrame(stop_secs=0.2))
+    frame = VADUserStoppedSpeakingFrame(stop_secs=0.0)  # 0.0 skips TTFB metrics
+    await svc._handle_vad_user_stopped_speaking(frame)
+    await svc._handle_user_stopped_speaking(frame)
+    for _ in range(frames):
+        await svc.process_audio_frame(InputAudioRawFrame(_pcm(9), 16000, 1), None)
+
+
+def test_long_pause_keeps_head_of_sentence():
+    """Regression: STTService clears the shared `_user_speaking` on every VAD
+    stop, which made the parent trim the buffer to its last 1 s during a
+    mid-sentence pause — "我想要去台電大樓" reached ASR as "電大樓", and a
+    silence-timeout turn sent ASR 1 s of pure silence."""
+    from pipecat.audio.turn.base_turn_analyzer import EndOfTurnState
+
+    turn = _FakeTurn(verdicts=[EndOfTurnState.INCOMPLETE, EndOfTurnState.COMPLETE])
+    svc, segments, _ = _turn_service(turn)
+
+    async def run():
+        await _speak(svc, 1, frames=15)
+        await _pause(svc, frames=15)
+        await _speak(svc, 2, frames=5)
+        await _pause(svc)
+
+    asyncio.run(run())
+    assert len(segments) == 1
+    assert segments[0].count(_pcm(1)) == 15
+
+
+def test_silence_timeout_sends_the_speech_not_the_silence():
+    from pipecat.audio.turn.base_turn_analyzer import EndOfTurnState
+
+    turn = _FakeTurn(verdicts=[EndOfTurnState.INCOMPLETE])
+    svc, segments, _ = _turn_service(turn)
+
+    async def run():
+        await _speak(svc, 1, frames=15)
+        await _pause(svc, frames=19)
+        turn.silence_complete = True
+        await _pause_audio(svc)
+
+    asyncio.run(run())
+    assert len(segments) == 1
+    assert segments[0].count(_pcm(1)) == 15
+
+
+async def _pause_audio(svc):
+    from pipecat.frames.frames import InputAudioRawFrame
+
     await svc.process_audio_frame(InputAudioRawFrame(_pcm(9), 16000, 1), None)
 
 
