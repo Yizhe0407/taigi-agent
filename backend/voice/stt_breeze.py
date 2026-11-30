@@ -5,14 +5,30 @@ REST `/api/asr` endpoint) into a Pipecat SegmentedSTTService. The base class
 maintains a 1-second pre-speech rolling buffer, so the Silero VAD
 confirmation delay (~200-400ms) no longer silently drops utterance heads.
 
-Only `run_stt()` is implemented here; VAD event handling, audio buffering, and
-WAV packaging are all handled by the parent `SegmentedSTTService`.
+The parent cuts a segment at every VAD stop. Here a VAD stop is only a pause:
+Smart Turn v3 (bundled with pipecat) listens to the audio so far and decides
+whether the sentence is over. If not, audio keeps accumulating into the same
+segment; if the user stays silent past the Smart Turn timeout, the turn ends
+anyway.
 """
 
 import logging
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Callable
+from typing import Any
 
-from pipecat.frames.frames import Frame, TranscriptionFrame, TTSSpeakFrame
+from pipecat.audio.turn.base_turn_analyzer import EndOfTurnState
+from pipecat.audio.turn.smart_turn.base_smart_turn import SmartTurnParams
+from pipecat.audio.turn.smart_turn.local_smart_turn_v3 import LocalSmartTurnAnalyzerV3
+from pipecat.frames.frames import (
+    AudioRawFrame,
+    Frame,
+    StartFrame,
+    TranscriptionFrame,
+    TTSSpeakFrame,
+    VADUserStartedSpeakingFrame,
+    VADUserStoppedSpeakingFrame,
+)
+from pipecat.processors.frame_processor import FrameDirection
 from pipecat.services.settings import STTSettings
 from pipecat.services.stt_service import SegmentedSTTService
 
@@ -37,13 +53,58 @@ _ASR_FAILURE_APOLOGY = "歹勢，我無聽清楚，請閣講一擺。"
 class BreezeSTTService(SegmentedSTTService):
     """Breeze-ASR-26 / Qwen3-ASR STT via HTTP proxy."""
 
-    def __init__(self, sample_rate: int = 16000, **kwargs):
+    def __init__(
+        self,
+        sample_rate: int = 16000,
+        send_event: Callable[[Any], None] | None = None,
+        **kwargs,
+    ):
         super().__init__(
             sample_rate=sample_rate,
             settings=STTSettings(model=None, language=None),
             audio_passthrough=False,  # ponytail: downstream needs text only
             **kwargs,
         )
+        self._send_event = send_event
+        self._turn = LocalSmartTurnAnalyzerV3(params=SmartTurnParams(stop_secs=2.0))
+        self._vad_speaking = False
+        self._pending_stop: VADUserStoppedSpeakingFrame | None = None
+
+    async def start(self, frame: StartFrame):
+        await super().start(frame)
+        self._turn.set_sample_rate(self.sample_rate)
+
+    async def cleanup(self):
+        await super().cleanup()
+        await self._turn.cleanup()
+
+    async def process_audio_frame(self, frame: AudioRawFrame, direction: FrameDirection):
+        await super().process_audio_frame(frame, direction)
+        state = self._turn.append_audio(frame.audio, self._vad_speaking)
+        if state == EndOfTurnState.COMPLETE and self._pending_stop is not None:
+            await self._end_turn()
+
+    async def _handle_user_started_speaking(self, frame: VADUserStartedSpeakingFrame):
+        self._turn.update_vad_start_secs(frame.start_secs)
+        self._vad_speaking = True
+        await super()._handle_user_started_speaking(frame)
+
+    async def _handle_user_stopped_speaking(self, frame: VADUserStoppedSpeakingFrame):
+        # The parent's `_user_speaking` stays True until _end_turn, so it keeps
+        # buffering through the pause instead of trimming to its 1 s pre-roll.
+        self._vad_speaking = False
+        self._pending_stop = frame
+        state, _ = await self._turn.analyze_end_of_turn()
+        if state == EndOfTurnState.COMPLETE:
+            await self._end_turn()
+
+    async def _end_turn(self):
+        frame, self._pending_stop = self._pending_stop, None
+        if frame is None:
+            return
+        if self._send_event:
+            self._send_event({"type": "user_silent"})
+        await super()._handle_user_stopped_speaking(frame)
 
     async def run_stt(self, audio: bytes) -> AsyncGenerator[Frame | None, None]:  # pyright: ignore[reportIncompatibleMethodOverride]
         """Transcribe a complete WAV segment (packaged by SegmentedSTTService)."""

@@ -18,7 +18,6 @@ from pipecat.frames.frames import (
     InterruptionFrame,
     TTSSpeakFrame,
     VADUserStartedSpeakingFrame,
-    VADUserStoppedSpeakingFrame,
 )
 from pipecat.pipeline.pipeline import Pipeline
 
@@ -104,10 +103,12 @@ class BargeInProcessor(FrameProcessor):
     next transcript and sends its own InterruptionFrame if that task had
     already pushed frames downstream.
 
-    Also forwards bot-speaking / user-speaking state to the client over the data
-    channel (send_event) so the frontend can drive its playback and listening/
-    recognizing UI states. user_speaking fires regardless of the bot-speaking
+    Also forwards bot-speaking and user_speaking state to the client over the
+    data channel (send_event) so the frontend can drive its playback and
+    listening UI states. user_speaking fires regardless of the bot-speaking
     gate; only the interruption itself stays gated on the bot currently talking.
+    user_silent is not sent here: a VAD stop is only a pause, and BreezeSTTService
+    sends it once Smart Turn ends the turn.
     """
 
     def __init__(self, send_event: Callable[[Any], None] | None = None, **kwargs):
@@ -132,9 +133,6 @@ class BargeInProcessor(FrameProcessor):
                 _log.debug("Barge-in detected while bot speaking, broadcasting interruption")
                 get_telemetry().record_voice_barge_in()
                 await self.broadcast_interruption()
-        elif isinstance(frame, VADUserStoppedSpeakingFrame):
-            if self._send_event:
-                self._send_event({"type": "user_silent"})
         await self.push_frame(frame, direction)
 
 
@@ -790,7 +788,9 @@ class _VoicePipelineRuntime:
 
         analyzer = self._own_loose(
             "Silero VAD analyzer",
-            SileroVADAnalyzer(params=VADParams(stop_secs=0.7)),
+            # Short on purpose: VAD only marks pauses; Smart Turn in the STT
+            # decides when the sentence is over.
+            SileroVADAnalyzer(params=VADParams(stop_secs=0.2)),
         )
         vad = self._own_loose("VAD processor", VADProcessor(vad_analyzer=analyzer))
         self._transfer_loose(analyzer)
@@ -802,7 +802,7 @@ class _VoicePipelineRuntime:
         )
         processors.append(barge_in)
 
-        stt = self._own_loose("STT processor", BreezeSTTService())
+        stt = self._own_loose("STT processor", BreezeSTTService(send_event=self.connection.send_app_message))
         processors.append(stt)
 
         turn_timer = TurnLatencyTracker()

@@ -134,9 +134,9 @@ def test_barge_in_processor_forwards_bot_speaking_events():
 
 
 def test_barge_in_processor_forwards_user_speaking_events():
-    """VADUserStarted/StoppedSpeakingFrame must reach send_event as
-    {"type": "user_speaking"} / {"type": "user_silent"} — the frontend's
-    conversation state machine keys its listening/recognizing phases off these."""
+    """VADUserStartedSpeakingFrame reaches send_event as user_speaking. A VAD
+    stop is only a pause now; user_silent comes from the STT once Smart Turn
+    ends the turn, so the UI doesn't flip to "recognizing" at every pause."""
     from pipecat.frames.frames import VADUserStartedSpeakingFrame, VADUserStoppedSpeakingFrame
 
     async def _run():
@@ -149,7 +149,7 @@ def test_barge_in_processor_forwards_user_speaking_events():
         await proc.process_frame(VADUserStartedSpeakingFrame(), None)
         await proc.process_frame(VADUserStoppedSpeakingFrame(), None)
 
-        assert events == [{"type": "user_speaking"}, {"type": "user_silent"}]
+        assert events == [{"type": "user_speaking"}]
         # No barge-in while the bot was silent.
         proc.broadcast_interruption.assert_not_called()
 
