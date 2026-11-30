@@ -25,6 +25,7 @@ from pipecat.frames.frames import (
     StartFrame,
     TranscriptionFrame,
     TTSSpeakFrame,
+    UserStoppedSpeakingFrame,
     VADUserStartedSpeakingFrame,
     VADUserStoppedSpeakingFrame,
 )
@@ -104,6 +105,8 @@ class BreezeSTTService(SegmentedSTTService):
             return
         if self._send_event:
             self._send_event({"type": "user_silent"})
+        # Tells the agent the user is done, so a held reply may start.
+        await self.push_frame(UserStoppedSpeakingFrame())
         await super()._handle_user_stopped_speaking(frame)
 
     async def run_stt(self, audio: bytes) -> AsyncGenerator[Frame | None, None]:  # pyright: ignore[reportIncompatibleMethodOverride]

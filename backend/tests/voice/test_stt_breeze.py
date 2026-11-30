@@ -163,6 +163,13 @@ def _turn_service(turn):
         yield  # pragma: no cover
 
     svc.run_stt = fake_run_stt
+    pushed: list = []
+
+    async def fake_push(frame, direction=None):
+        pushed.append(frame)
+
+    svc.push_frame = fake_push
+    svc.pushed = pushed
     return svc, segments, events
 
 
@@ -219,6 +226,9 @@ def test_complete_turn_sends_segment_right_away():
     asyncio.run(run())
     assert len(segments) == 1
     assert events == [{"type": "user_silent"}]
+    from pipecat.frames.frames import UserStoppedSpeakingFrame
+
+    assert [type(f) for f in svc.pushed] == [UserStoppedSpeakingFrame]
 
 
 def test_silence_fallback_ends_turn_judged_incomplete():

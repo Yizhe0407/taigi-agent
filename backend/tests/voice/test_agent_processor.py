@@ -33,6 +33,9 @@ class _FakeProcessor(TaigiBusAgentProcessor):
         # process_frame()'s base-class call touches this before our TranscriptionFrame
         # branch runs; TaigiBusAgentProcessor.__init__ is skipped here so it's unset.
         self._observer = None
+        self._carry = None
+        self._user_done = asyncio.Event()
+        self._user_done.set()
 
     async def push_frame(self, frame, direction=FrameDirection.DOWNSTREAM):
         pass
@@ -896,9 +899,9 @@ def test_transcript_cut_before_reply_started_is_merged_into_next():
     assert received == ["我欲去", "我欲去斗六車站"]
 
 
-def test_transcript_after_reply_started_is_not_merged():
-    """Once the reply went out to TTS the next utterance is a barge-in, not the
-    rest of the sentence."""
+def test_transcript_after_reply_started_is_still_merged():
+    """The reply already went out, but a cancelled turn is never persisted:
+    dropping its words would leave the agent answering only the tail."""
     received: list[str] = []
     hold = asyncio.Event()
     proc = _FakeProcessor("sess-1", None)
@@ -906,15 +909,62 @@ def test_transcript_after_reply_started_is_not_merged():
     async def run():
         fake = _recording_stream(received, hold, block_before_first_chunk=False)
         with patch("api.chat.respond_in_session_stream", fake):
-            await proc.process_frame(TranscriptionFrame("你好", "user", "t1"), DIRECTION)
+            await proc.process_frame(TranscriptionFrame("還有其他", "user", "t1"), DIRECTION)
             await _drain()
             assert proc._inference_state.started
-            await proc.process_frame(TranscriptionFrame("閣再講一擺", "user", "t2"), DIRECTION)
+            await proc.process_frame(TranscriptionFrame("可以坐的車嗎", "user", "t2"), DIRECTION)
             await _drain()
             await _settle(proc)
 
     asyncio.run(run())
-    assert received == ["你好", "閣再講一擺"]
+    assert received == ["還有其他", "還有其他可以坐的車嗎"]
+
+
+def test_barge_in_cancelled_turn_is_carried_into_next_transcript():
+    """User kept talking while the bot answered the first half: VAD barge-in
+    cancels the reply first, the rest of the sentence arrives afterwards."""
+    received: list[str] = []
+    hold = asyncio.Event()
+    proc = _RealInitProcessor(session_id="sess-1")
+
+    async def run():
+        fake = _recording_stream(received, hold, block_before_first_chunk=False)
+        with patch("api.chat.respond_in_session_stream", fake):
+            await proc.process_frame(TranscriptionFrame("還有其他", "user", "t1"), DIRECTION)
+            await _drain()
+            await proc.process_frame(InterruptionFrame(), DIRECTION)
+            await proc.process_frame(TranscriptionFrame("可以坐的車嗎", "user", "t2"), DIRECTION)
+            await _drain()
+            await _settle(proc)
+
+    asyncio.run(run())
+    assert received == ["還有其他", "還有其他可以坐的車嗎"]
+
+
+def test_stale_carry_is_dropped():
+    """A barge-in that never produced a transcript (noise) must not glue its
+    turn onto a question asked much later."""
+    received: list[str] = []
+    hold = asyncio.Event()
+    proc = _RealInitProcessor(session_id="sess-1")
+    clock = [100.0]
+
+    async def run():
+        fake = _recording_stream(received, hold, block_before_first_chunk=False)
+        with (
+            patch("api.chat.respond_in_session_stream", fake),
+            patch("voice.agent_processor.time.monotonic", lambda: clock[0]),
+        ):
+            await proc.process_frame(TranscriptionFrame("下一班車", "user", "t1"), DIRECTION)
+            await _drain()
+            await proc.process_frame(InterruptionFrame(), DIRECTION)
+            clock[0] += 60
+            await proc.process_frame(TranscriptionFrame("多謝", "user", "t2"), DIRECTION)
+            await _drain()
+            await _settle(proc)
+
+    asyncio.run(run())
+    assert received == ["下一班車", "多謝"]
 
 
 def test_transcript_after_finished_turn_is_not_merged():
@@ -959,3 +1009,129 @@ def test_merge_chains_across_three_fragments():
 
     asyncio.run(run())
     assert received == ["我欲去", "我欲去斗六", "我欲去斗六車站"]
+
+
+def test_reply_waits_while_user_is_still_talking():
+    """Think early, speak late: the LLM may finish while the user has started
+    talking again; nothing goes to TTS until the STT closes the user turn."""
+    from pipecat.frames.frames import UserStoppedSpeakingFrame, VADUserStartedSpeakingFrame
+
+    pushed = []
+
+    class _RecordingProcessor(_FakeProcessor):
+        async def push_frame(self, frame, direction=FrameDirection.DOWNSTREAM):
+            pushed.append(frame)
+
+    proc = _RecordingProcessor("sess-1", None)
+
+    def fake(sid, msg, **kwargs):
+        async def gen():
+            yield f"回覆：{msg}"
+
+        return gen()
+
+    async def run():
+        with patch("api.chat.respond_in_session_stream", fake):
+            await proc.process_frame(TranscriptionFrame("下一班車", "user", "t1"), DIRECTION)
+            await proc.process_frame(VADUserStartedSpeakingFrame(), DIRECTION)
+            await _drain()
+            assert not any(isinstance(f, LLMFullResponseStartFrame) for f in pushed)
+            await proc.process_frame(UserStoppedSpeakingFrame(), DIRECTION)
+            await _drain()
+            await _settle(proc)
+
+    asyncio.run(run())
+    assert any(isinstance(f, LLMFullResponseStartFrame) for f in pushed)
+
+
+def test_held_reply_is_replaced_by_merged_sentence():
+    from pipecat.frames.frames import TextFrame, UserStoppedSpeakingFrame, VADUserStartedSpeakingFrame
+
+    pushed = []
+    received: list[str] = []
+
+    class _RecordingProcessor(_FakeProcessor):
+        async def push_frame(self, frame, direction=FrameDirection.DOWNSTREAM):
+            pushed.append(frame)
+
+    proc = _RecordingProcessor("sess-1", None)
+
+    def fake(sid, msg, **kwargs):
+        received.append(msg)
+
+        async def gen():
+            yield f"回覆：{msg}"
+
+        return gen()
+
+    async def run():
+        with patch("api.chat.respond_in_session_stream", fake):
+            await proc.process_frame(TranscriptionFrame("我欲去", "user", "t1"), DIRECTION)
+            await proc.process_frame(VADUserStartedSpeakingFrame(), DIRECTION)
+            await _drain()
+            await proc.process_frame(UserStoppedSpeakingFrame(), DIRECTION)
+            await proc.process_frame(TranscriptionFrame("斗六車站", "user", "t2"), DIRECTION)
+            await _drain()
+            await _settle(proc)
+
+    asyncio.run(run())
+    assert received == ["我欲去", "我欲去斗六車站"]
+    spoken = [f.text for f in pushed if isinstance(f, TextFrame)]
+    assert spoken == ["回覆：我欲去斗六車站"]
+
+
+def test_trailing_ellipsis_holds_reply_for_continuation():
+    """ASR marks a cut-off sentence with "..."; give the user a moment to go on
+    and drop the ellipsis when gluing the halves."""
+    received: list[str] = []
+    proc = _FakeProcessor("sess-1", None)
+
+    def fake(sid, msg, **kwargs):
+        received.append(msg)
+
+        async def gen():
+            yield f"回覆：{msg}"
+
+        return gen()
+
+    async def run():
+        with (
+            patch("api.chat.respond_in_session_stream", fake),
+            patch("voice.agent_processor._ELLIPSIS_HOLD_SECS", 0.3),
+        ):
+            await proc.process_frame(TranscriptionFrame("還有其他...", "user", "t1"), DIRECTION)
+            await _drain()
+            assert not proc._inference_state.started
+            await proc.process_frame(TranscriptionFrame("可以坐的車嗎", "user", "t2"), DIRECTION)
+            await _drain()
+            await _settle(proc)
+
+    asyncio.run(run())
+    assert received == ["還有其他...", "還有其他可以坐的車嗎"]
+
+
+def test_trailing_ellipsis_still_answers_when_user_stays_quiet():
+    pushed = []
+
+    class _RecordingProcessor(_FakeProcessor):
+        async def push_frame(self, frame, direction=FrameDirection.DOWNSTREAM):
+            pushed.append(frame)
+
+    proc = _RecordingProcessor("sess-1", None)
+
+    def fake(sid, msg, **kwargs):
+        async def gen():
+            yield "好"
+
+        return gen()
+
+    async def run():
+        with (
+            patch("api.chat.respond_in_session_stream", fake),
+            patch("voice.agent_processor._ELLIPSIS_HOLD_SECS", 0.05),
+        ):
+            await proc.process_frame(TranscriptionFrame("我欲去...", "user", "t1"), DIRECTION)
+            await _settle(proc)
+
+    asyncio.run(run())
+    assert any(isinstance(f, LLMFullResponseStartFrame) for f in pushed)

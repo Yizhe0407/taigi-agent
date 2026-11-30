@@ -8,6 +8,8 @@ a `TextFrame` (for TTS) with the agent's reply.
 
 import asyncio
 import logging
+import re
+import time
 from collections.abc import AsyncGenerator, Callable
 from typing import Any
 
@@ -18,6 +20,8 @@ from pipecat.frames.frames import (
     LLMFullResponseStartFrame,
     TextFrame,
     TranscriptionFrame,
+    UserStoppedSpeakingFrame,
+    VADUserStartedSpeakingFrame,
 )
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 
@@ -25,6 +29,14 @@ from api.session_store import SessionTombstonedError
 from async_lifecycle import AsyncResourceOwner, OwnedAsyncResource, create_lifecycle_task, join_task, run_in_thread
 
 _log = logging.getLogger(__name__)
+
+# A cancelled turn is never persisted, so its words ride along with the next
+# transcript — but only that soon; older leftovers are noise barge-ins.
+_CARRY_SECS = 15.0
+# Breeze/Whisper ends a cut-off sentence with "...": wait this long for the
+# rest before answering.
+_ELLIPSIS_HOLD_SECS = 1.5
+_ELLIPSIS_RE = re.compile(r"(\.\.\.|…)+$")
 
 # Voice-only tool. Not registered in agent/tools.py's global TOOL_SCHEMAS: the
 # REST frontend has no "end conversation" affordance, and its signal path
@@ -52,15 +64,18 @@ class _ResponseState:
     cancelled task and the task replacing it never race over the same flag —
     each in-flight call owns its own instance.
 
-    `text` is the user input this call answers, so a later transcript can
-    prepend it when this call is cancelled before replying.
+    `text` is the user input this call answers; if the call is cancelled
+    before `finished` (the session saves the turn only at stream end), the
+    next transcript carries it.
     """
 
-    __slots__ = ("started", "text")
+    __slots__ = ("started", "finished", "text", "arrived")
 
     def __init__(self, text: str = "") -> None:
         self.started = False
+        self.finished = False
         self.text = text
+        self.arrived = time.monotonic()
 
 
 class TaigiBusAgentProcessor(FrameProcessor):
@@ -84,6 +99,11 @@ class TaigiBusAgentProcessor(FrameProcessor):
         self._cleanup_task: asyncio.Task[None] | None = None
         self._base_cleanup_complete = False
         self._cleanup_complete = False
+        self._carry: tuple[str, float] | None = None
+        # Cleared when the user starts talking, set when the STT closes the
+        # user turn: replies wait on it so they never start over the user.
+        self._user_done = asyncio.Event()
+        self._user_done.set()
 
     def _end_conversation_tool(self) -> tuple[dict, Any]:
         """Build the (schema, handler) pair injected into this session's tools.
@@ -143,6 +163,7 @@ class TaigiBusAgentProcessor(FrameProcessor):
         task = self._inference_task
         if task is None:
             return
+        state = self._inference_state
         try:
             await self.cancel_task(task, timeout=None)
         finally:
@@ -151,6 +172,19 @@ class TaigiBusAgentProcessor(FrameProcessor):
                 # so the task no longer represents unobserved debt here.
                 self._inference_task = None
                 self._inference_state = None
+        if state is not None and not state.finished:
+            self._carry = (state.text, time.monotonic())
+
+    def _take_carry(self) -> str:
+        carry, self._carry = self._carry, None
+        if carry is None or time.monotonic() - carry[1] > _CARRY_SECS:
+            return ""
+        return _ELLIPSIS_RE.sub("", carry[0])
+
+    async def _wait_for_user_to_finish(self, state: _ResponseState) -> None:
+        if _ELLIPSIS_RE.search(state.text):
+            await asyncio.sleep(max(0.0, state.arrived + _ELLIPSIS_HOLD_SECS - time.monotonic()))
+        await self._user_done.wait()
 
     async def _run_cleanup(self) -> None:
         """Run every independent teardown, retaining successful progress."""
@@ -226,7 +260,15 @@ class TaigiBusAgentProcessor(FrameProcessor):
             return
         await self._settle_completed_inference()
 
-        if isinstance(frame, InterruptionFrame):
+        if isinstance(frame, VADUserStartedSpeakingFrame):
+            self._user_done.clear()
+            await self.push_frame(frame, direction)
+
+        elif isinstance(frame, UserStoppedSpeakingFrame):
+            self._user_done.set()
+            await self.push_frame(frame, direction)
+
+        elif isinstance(frame, InterruptionFrame):
             if self._inference_task and not self._inference_task.done():
                 _log.info("Agent generation interrupted by user")
                 await self._cancel_inference_task()
@@ -251,18 +293,15 @@ class TaigiBusAgentProcessor(FrameProcessor):
             # rather than relying on BargeInProcessor, whose _bot_speaking gate
             # may not have fired yet.
             if self._inference_task and not self._inference_task.done():
-                previous = self._inference_state
-                state_was_started = bool(previous and previous.started)
+                state_was_started = bool(self._inference_state and self._inference_state.started)
                 await self._cancel_inference_task()
                 if state_was_started:
                     _log.info("Cancelling in-flight response that already pushed frames; sending InterruptionFrame")
                     await self.push_frame(InterruptionFrame(), direction)
-                elif previous and not previous.started:
-                    # A pause cut the sentence before any reply went out. The
-                    # cancelled turn is never persisted (save happens only after
-                    # the stream completes), so carry its words into this one.
-                    text = previous.text + text
-                    _log.info("Merged cut-off transcript: %s", text)
+            carry = self._take_carry()
+            if carry:
+                text = carry + text
+                _log.info("Merged cut-off transcript: %s", text)
 
             if self._closing:
                 return
@@ -403,6 +442,7 @@ class TaigiBusAgentProcessor(FrameProcessor):
                     return
                 owned_stream, stream, first = opened
 
+                await self._wait_for_user_to_finish(state)
                 parts: list[str] = []
                 await self.push_frame(LLMFullResponseStartFrame(), direction)
                 state.started = True
@@ -412,6 +452,7 @@ class TaigiBusAgentProcessor(FrameProcessor):
                     async for chunk in stream:
                         parts.append(chunk)
                         await self.push_frame(TextFrame(text=chunk), direction)
+                state.finished = True
                 await self.push_frame(LLMFullResponseEndFrame(), direction)
 
                 reply = "".join(parts)

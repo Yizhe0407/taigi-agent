@@ -788,9 +788,10 @@ class _VoicePipelineRuntime:
 
         analyzer = self._own_loose(
             "Silero VAD analyzer",
-            # Short on purpose: VAD only marks pauses; Smart Turn in the STT
-            # decides when the sentence is over.
-            SileroVADAnalyzer(params=VADParams(stop_secs=0.2)),
+            # VAD only marks pauses; Smart Turn in the STT decides when the
+            # sentence is over. 0.5 s (LiveKit's default floor) instead of
+            # Smart Turn's suggested 0.2 s: Taigi pauses fooled it at 0.2.
+            SileroVADAnalyzer(params=VADParams(stop_secs=0.5)),
         )
         vad = self._own_loose("VAD processor", VADProcessor(vad_analyzer=analyzer))
         self._transfer_loose(analyzer)
