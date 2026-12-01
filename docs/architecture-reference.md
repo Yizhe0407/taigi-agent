@@ -10,6 +10,7 @@
 - 路線規劃不是聊天文字 tool；前端確認目的地座標後呼叫 `POST /api/route-plans`。
 - Context 以輪為單位截斷：超過 `MAX_EXCHANGES=6` 輪或 token budget 時一次砍到剩 `KEEP_EXCHANGES=2` 輪，不逐輪滑動，讓 LLM server 的 prompt cache 在兩次截斷之間能沿用整段歷史；過長 tool result 直接截斷成預覽（不另外保存完整內容），避免單則訊息吃光 budget。
 - 回覆是串流的：`AgentSession.respond_stream()` 逐句 yield（`respond()` = 串接所有 chunk，單一路徑）。首輪 forced tool call 不串流；auto 輪的 content delta 經 `pipeline/normalize.StreamNormalizer`（增量 think 剝除 + 逐句 s2twp）輸出。不變式：完整回覆 == 所有 chunk 串接；串流輪的歷史 assistant content == 實際播出文字。
+- 有注入 `reply_guard`（`tools/reply_guard.ReplyGuard`，由 `config.make_agent_session` 傳入）時，`AgentSession` 內的 `_SentenceGate` 把 normalizer 在「，」切出的片段湊回整句，整句通過 `check()` 才 yield；所以串流單位從片段變成整句。擋下條件：反問、超過兩句、分鐘數／時刻／號碼不在 context 的工具呼叫參數與結果（數字另可來自使用者的話）裡。擋下後本輪不再輸出；一句都沒播出時改說 `fallback(reason)`。`respond_directly` 與首輪自由文字也走同一檢查，但 `respond_directly` 自己的結果不算可信來源。
 - Telemetry 記錄 spans / metrics / logs，文字內容預設收集並截斷；可用 `TELEMETRY_CAPTURE_CONTENT=false` 關閉內容層級觀測。
 
 ## 快取

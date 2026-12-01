@@ -34,6 +34,7 @@ from agent.tools import TOOL_HANDLERS, TOOL_SCHEMAS
 from async_lifecycle import AsyncResourceOwner, create_lifecycle_task, join_task
 from providers.cloudflare_access import access_headers
 from telemetry import configure_telemetry
+from tools.reply_guard import ReplyGuard
 
 _log = logging.getLogger(__name__)
 
@@ -650,6 +651,7 @@ def make_agent_session(
         tool_schemas=TOOL_SCHEMAS,
         tool_handlers=TOOL_HANDLERS,
         input_enricher=input_enricher,
+        reply_guard=ReplyGuard(),
         extra_body=settings.llm_extra_body,
         telemetry=configure_telemetry(),
     )

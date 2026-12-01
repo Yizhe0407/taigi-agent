@@ -6,6 +6,8 @@ from agent.error import summarize_error
 from agent.router import Intent
 from agent.session import AgentSession
 from async_lifecycle import AsyncResourceOwner
+from tools.intent_rules import DIRECT_RESPONSE_POOL
+from tools.reply_guard import ReplyGuard
 
 
 def assistant_message(content="", tool_calls=None):
@@ -104,6 +106,7 @@ class RecordingTelemetry:
         self.tool_errors = []
         self.turns = []
         self.contents = []
+        self.rejections = []
 
     @contextmanager
     def start_span(self, name, attributes=None):
@@ -142,6 +145,9 @@ class RecordingTelemetry:
 
     def record_tool_error(self, *, tool_name, error_type):
         self.tool_errors.append((tool_name, error_type))
+
+    def record_reply_rejected(self, *, reason, sentence):
+        self.rejections.append((reason, sentence))
 
     def record_turn(self, *, path, intent, outcome, tool_rounds=None):
         self.turns.append((path, intent, outcome, tool_rounds))
@@ -581,3 +587,83 @@ def test_empty_streamed_reply_falls_back_to_fixed_message():
     )
 
     assert asyncio.run(session.respond("查一下")) == "歹勢，我沒聽清楚，麻煩再說一次。"
+
+
+def _bus_then_reply(reply, tool_text="201 往斗六：約十二分鐘後到這站", **kwargs):
+    async def bus_handler():
+        return tool_text
+
+    return make_session(
+        [
+            llm_response(assistant_message(tool_calls=[tool_call("bus", "{}", "c1")])),
+            llm_response(assistant_message(reply)),
+        ],
+        tool_handlers={"bus": bus_handler},
+        reply_guard=ReplyGuard(),
+        **kwargs,
+    )
+
+
+def test_reply_guard_stops_streaming_at_first_ungrounded_sentence():
+    telemetry = RecordingTelemetry()
+    session = _bus_then_reply("201約十二分鐘後到。約五分鐘後還有一班。路上小心。", telemetry=telemetry)
+
+    reply = asyncio.run(session.respond("201幾分鐘到"))
+
+    assert reply == "201約十二分鐘後到。"
+    assert session.messages[-1]["content"] == reply
+    assert telemetry.rejections == [("unknown_time", "約五分鐘後還有一班。")]
+
+
+def test_reply_guard_falls_back_when_nothing_is_speakable():
+    session = _bus_then_reply("約五分鐘後到這站。")
+
+    reply = asyncio.run(session.respond("201幾分鐘到"))
+
+    assert reply == "歹勢，這個我不確定，麻煩再問一次。"
+    assert session.messages[-1]["content"] == reply
+
+
+def test_reply_guard_never_speaks_the_head_of_a_blocked_sentence():
+    # Long enough that the normalizer cuts at 「，」 before the question arrives.
+    session = _bus_then_reply("斗六火車站這邊有很多很多條公車路線都會停靠，要去哪一站呢？")
+
+    async def collect():
+        return [chunk async for chunk in session.respond_stream("我要搭車")]
+
+    chunks = asyncio.run(collect())
+
+    assert len(chunks) == 1
+    assert chunks[0] in DIRECT_RESPONSE_POOL["unclear"]
+    assert session.messages[-1]["content"] == chunks[0]
+
+
+def test_reply_guard_speaks_a_long_sentence_whole():
+    session = _bus_then_reply("201往斗六的公車大約在十二分鐘之後就會開到這一站，請大家先在站牌旁邊排隊準備上車。")
+
+    async def collect():
+        return [chunk async for chunk in session.respond_stream("201幾分鐘到")]
+
+    assert asyncio.run(collect()) == ["201往斗六的公車大約在十二分鐘之後就會開到這一站，請大家先在站牌旁邊排隊準備上車。"]
+
+
+def test_reply_guard_drops_third_sentence():
+    session = _bus_then_reply("201約十二分鐘後到。準備一下喔。路上小心。")
+
+    assert asyncio.run(session.respond("201幾分鐘到")) == "201約十二分鐘後到。準備一下喔。"
+
+
+def test_reply_guard_checks_respond_directly_against_real_tool_results():
+    async def respond_directly_handler(message):
+        return message
+
+    session = make_session(
+        [llm_response(assistant_message(tool_calls=[tool_call("respond_directly", '{"message": "公車還有五分鐘。"}', "c1")]))],
+        tool_handlers={"respond_directly": respond_directly_handler},
+        reply_guard=ReplyGuard(),
+    )
+
+    reply = asyncio.run(session.respond("到站時間"))
+
+    assert reply == "歹勢，這個我不確定，麻煩再問一次。"
+    assert session.messages[-1] == {"role": "assistant", "content": reply}

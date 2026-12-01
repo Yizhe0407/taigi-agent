@@ -227,3 +227,7 @@ class StreamNormalizer:
             self._emitted = True
             pieces.append(piece)
         return pieces
+
+
+def ends_sentence(text: str) -> bool:
+    return bool(_SENTENCE_END_RE.search(text[-1:]))

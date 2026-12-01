@@ -188,6 +188,11 @@ class AgentTelemetry:
             unit="{round}",
             description="Tool-call rounds consumed by one LLM-path turn.",
         )
+        self._reply_rejections = agent_meter.create_counter(
+            "agent.reply.rejected",
+            unit="{sentence}",
+            description=("Reply sentences the reply guard kept from the user. Attributes: agent.reply.reason (question/unknown_time/unknown_number/too_long)."),
+        )
 
         # ── Provider instrumentation (upstream caches) ────────────────────────
         provider_meter = metrics.get_meter(_PROVIDER_INSTRUMENTATION_NAME)
@@ -436,6 +441,10 @@ class AgentTelemetry:
         )
         if tool_rounds is not None:
             self._turn_tool_rounds.record(tool_rounds, {"agent.outcome": outcome})
+
+    def record_reply_rejected(self, *, reason: str, sentence: str) -> None:
+        self._reply_rejections.add(1, {"agent.reply.reason": reason})
+        self.set_current_content("agent.reply.rejected_text", sentence)
 
     # ── Provider metrics ──────────────────────────────────────────────────────
 

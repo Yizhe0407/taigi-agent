@@ -12,7 +12,7 @@ from __future__ import annotations
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from contextlib import aclosing
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Protocol
 
 from agent.context import (
     LONG_TOOL_RESULT_CHARS,
@@ -32,10 +32,16 @@ from agent.tool_dispatch import (
     function_tool_calls,
 )
 from async_lifecycle import AsyncResourceOwner
-from pipeline.normalize import StreamNormalizer, normalize_llm_output
+from pipeline.normalize import StreamNormalizer, ends_sentence, normalize_llm_output
 from telemetry import AgentTelemetry
 
 InputEnricher = Callable[[str], Awaitable[str]]
+
+
+class ReplyGuard(Protocol):
+    def check(self, spoken: list[str], sentence: str, messages: list[dict]) -> str | None: ...
+
+    def fallback(self, reason: str) -> str: ...
 
 
 def _find_direct_response(tool_calls: list[ToolCall], tool_results: list[ToolCallResult]) -> str | None:
@@ -81,6 +87,53 @@ class _LlmTurnResult:
     error: Exception | None = None
 
 
+class _SentenceGate:
+    """Let the reply guard judge whole sentences before any of it is spoken.
+
+    The normalizer may cut a long sentence at 「，」 for TTS latency; speaking
+    that head before the rest is judged left half-sentences hanging when the
+    rest was blocked. Without a guard, pieces pass straight through.
+    """
+
+    def __init__(self, guard: ReplyGuard | None, telemetry: AgentTelemetry, messages: list[dict]) -> None:
+        self.guard = guard
+        self.telemetry = telemetry
+        self.messages = messages
+        self.spoken: list[str] = []
+        self.reason: str | None = None
+        self._pending = ""
+
+    def feed(self, piece: str) -> list[str]:
+        if self.guard is None:
+            self.spoken.append(piece)
+            return [piece]
+        if self.reason:
+            return []
+        self._pending += piece
+        return self._release() if ends_sentence(piece) else []
+
+    def flush(self) -> list[str]:
+        return self._release() if self._pending and not self.reason else []
+
+    def fallback(self) -> str | None:
+        """What to say when the guard blocked the reply before anything was spoken."""
+        if self.guard is None or self.reason is None or self.spoken:
+            return None
+        return self.guard.fallback(self.reason)
+
+    def _release(self) -> list[str]:
+        sentence, self._pending = self._pending, ""
+        reason = self.guard.check(self.spoken, sentence, self.messages)
+        if reason:
+            # Later sentences may lean on this one, so the rest of the round stays unsaid.
+            self.reason = reason
+            self.telemetry.record_reply_rejected(reason=reason, sentence=sentence)
+            log_diagnostic("warn", f"回覆被擋下（{reason}）：{sentence}")
+            return []
+        self.spoken.append(sentence)
+        return [sentence]
+
+
 class AgentSession:
     """一段可持續的 agent 對話，不綁 CLI、語音或其他 I/O。"""
 
@@ -94,6 +147,7 @@ class AgentSession:
         tool_schemas: list,
         tool_handlers: Mapping[str, ToolHandler],
         input_enricher: InputEnricher | None = None,
+        reply_guard: ReplyGuard | None = None,
         extra_body: dict | None = None,
         max_tool_rounds: int = _DEFAULT_MAX_TOOL_ROUNDS,
         max_history_tokens: int = MAX_HISTORY_TOKENS,
@@ -108,6 +162,7 @@ class AgentSession:
         self.tool_schemas = tool_schemas
         self.tool_handlers = tool_handlers
         self.input_enricher = input_enricher
+        self.reply_guard = reply_guard
         self.extra_body = extra_body if extra_body is not None else {}
         self.max_tool_rounds = max_tool_rounds
         self.max_history_tokens = max_history_tokens
@@ -150,10 +205,21 @@ class AgentSession:
         message with no assistant reply, breaking the "assistant content ==
         what was actually said" invariant.
         """
-        normalized = normalize_llm_output(content)
+        normalized = self._guarded(normalize_llm_output(content))
         self.messages.append({"role": "assistant", "content": normalized})
         self._trim()
         return normalized
+
+    def _guarded(self, text: str) -> str:
+        """Keep the admitted sentences of a whole (non-streamed) reply."""
+        if self.reply_guard is None or not text:
+            return text
+        normalizer = StreamNormalizer()
+        gate = _SentenceGate(self.reply_guard, self.telemetry, self.messages)
+        for piece in [*normalizer.feed(text), *normalizer.flush()]:
+            gate.feed(piece)
+        gate.flush()
+        return "".join(gate.spoken) or gate.fallback() or ""
 
     def _compact_and_trim(self, budget: int) -> None:
         self.messages = compact_long_tool_results(
@@ -286,7 +352,7 @@ class AgentSession:
                 # receiving tool results without being forced into respond_directly.
                 force_tool = tool_rounds == 0 and force_required
                 normalizer = StreamNormalizer()
-                round_pieces: list[str] = []
+                gate = _SentenceGate(self.reply_guard, self.telemetry, self.messages)
                 try:
                     if force_tool:
                         response = await call_llm(
@@ -317,13 +383,13 @@ class AgentSession:
                             async for kind, value in llm_events:
                                 if kind == "delta":
                                     for piece in normalizer.feed(value):
-                                        round_pieces.append(piece)
-                                        yield ("chunk", piece)
+                                        for sentence in gate.feed(piece):
+                                            yield ("chunk", sentence)
                                 else:
                                     response = value
                 except ContextWindowExceeded:
                     # 已播出的內容不可重試——recovery 會整輪重生成、重講一次。
-                    if round_pieces or context_retries >= _MAX_CONTEXT_RECOVERY_RETRIES:
+                    if gate.spoken or context_retries >= _MAX_CONTEXT_RECOVERY_RETRIES:
                         raise
                     await self._recover_context()
                     context_retries += 1
@@ -374,18 +440,24 @@ class AgentSession:
                     # Streamed final round: history must equal what was spoken,
                     # so reuse the incrementally normalized pieces verbatim.
                     for piece in normalizer.flush():
-                        round_pieces.append(piece)
-                        yield ("chunk", piece)
-                    entry["content"] = "".join(round_pieces)
+                        for sentence in gate.feed(piece):
+                            yield ("chunk", sentence)
+                    for sentence in gate.flush():
+                        yield ("chunk", sentence)
+                    entry["content"] = "".join(gate.spoken)
                 else:
                     entry["content"] = normalize_llm_output(entry["content"] or "")
-                if not tool_calls and not entry["content"]:
+                if not tool_calls and not entry["content"] and gate.fallback():
+                    entry["content"] = gate.fallback()
+                    yield ("chunk", entry["content"])
+                elif not tool_calls and not entry["content"]:
                     log_diagnostic("warn", "LLM 未回傳文字也未呼叫工具，改用固定回覆")
                     entry["content"] = _EMPTY_REPLY_MESSAGE
                     yield ("chunk", entry["content"])
                 elif not tool_calls and force_tool:
                     # Non-streamed round produced free text (model ignored
                     # tool_choice="required") — emit it as one chunk.
+                    entry["content"] = self._guarded(entry["content"])
                     yield ("chunk", entry["content"])
                 self.messages.append(entry)
                 if not tool_calls:
