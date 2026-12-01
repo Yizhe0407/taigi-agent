@@ -12,7 +12,9 @@ MAX_HISTORY_TOKENS = 4000
 
 # Kiosk sessions are short by design; hard-cap at this many user exchanges
 # so we never need an LLM-based summary compact.
-MAX_EXCHANGES = 5
+MAX_EXCHANGES = 6
+# Rounds left after a cut.
+KEEP_EXCHANGES = 2
 LONG_TOOL_RESULT_CHARS = 12_000
 TOOL_RESULT_PREVIEW_CHARS = 1_500
 _TOOL_RESULT_COMPACT_MARKER = "[長工具結果已截斷]"
@@ -109,11 +111,15 @@ def trim_history(
     """
     exchanges = group_exchanges(messages)
 
-    # Exchange-count cap — apply before token budget so the bound is hard.
-    if len(exchanges) > max_exchanges:
-        dropped_count = len(exchanges) - max_exchanges
-        log_diagnostic("context", f"截掉 {dropped_count} 輪舊對話（上限 {max_exchanges} 輪）")
-        exchanges = exchanges[-max_exchanges:]
+    # Cut deep instead of one round per turn: the LLM server reuses its prompt
+    # cache only while earlier history is unchanged, so a sliding window
+    # re-reads the whole history every turn.
+    over_count = len(exchanges) > max_exchanges
+    if over_count or estimate_tokens(messages) > max_history_tokens:
+        dropped_count = max(len(exchanges) - KEEP_EXCHANGES, 0)
+        reason = f"上限 {max_exchanges} 輪" if over_count else "token 超限"
+        log_diagnostic("context", f"截掉 {dropped_count} 輪舊對話（{reason}），保留最近 {KEEP_EXCHANGES} 輪")
+        exchanges = exchanges[-KEEP_EXCHANGES:]
 
     # 從最新輪往前累加，超過 budget 就停
     kept: list[list] = []
