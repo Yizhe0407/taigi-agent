@@ -111,7 +111,11 @@ const lastUpdatedText = computed(() => {
       </div>
     </div>
 
-    <div v-else class="flex-1 grid grid-cols-[minmax(0,1.1fr)_minmax(340px,1fr)] gap-5 min-h-0 max-[920px]:grid-cols-[minmax(0,1fr)] max-[920px]:auto-rows-auto max-[920px]:overflow-visible">
+    <div
+      v-else
+      class="dashboard-grid flex-1 grid gap-5 min-h-0 max-[920px]:grid-cols-[minmax(0,1fr)] max-[920px]:auto-rows-auto max-[920px]:overflow-visible"
+      :class="voiceOpen ? 'grid-cols-[minmax(0,0.8fr)_minmax(340px,1.3fr)]' : 'grid-cols-[minmax(0,1.1fr)_minmax(340px,1fr)]'"
+    >
       <div class="relative min-h-0 max-[920px]:min-h-[560px]">
         <div class="hero-slot h-full flex flex-col" :class="{ 'is-hidden': voiceOpen }" :inert="voiceOpen">
           <NoServiceHeroCard v-if="isAllClosed" class="flex-1" />
@@ -152,6 +156,9 @@ const lastUpdatedText = computed(() => {
 </template>
 
 <style scoped>
+.dashboard-grid {
+  transition: grid-template-columns 500ms ease-in-out;
+}
 .hero-slot {
   transition: opacity 300ms ease-out, transform 300ms ease-out;
 }
@@ -160,6 +167,7 @@ const lastUpdatedText = computed(() => {
   transform: scale(0.96);
 }
 @media (prefers-reduced-motion: reduce) {
+  .dashboard-grid,
   .hero-slot {
     transition: none;
   }

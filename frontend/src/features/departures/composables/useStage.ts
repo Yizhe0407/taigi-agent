@@ -15,31 +15,22 @@ export type StageDisplay = {
   rescued: string | null
 }
 
-export type ShownCard = StageCard & {
+export type StageChip = StageCard & {
   key: string
   kind: "arrivals" | "route"
   rescued: string | null
-  old: boolean
 }
 
 export type Stage =
   | { mode: "list" }
-  | { mode: "cards"; cards: ShownCard[] }
+  /** One route drawn in full; the other buses of the conversation wait as chips. */
+  | { mode: "focus"; chips: StageChip[]; focus: string; faded: boolean }
   | { mode: "highlight"; routes: string[] }
-
-// Two cards fit the right column; a third pushes the oldest out.
-const MAX_CARDS = 2
 
 const stage = ref<Stage>({ mode: "list" })
 // undefined: nothing waiting. null: this turn showed nothing, so go back to the list.
 let pending: StageDisplay | null | undefined
 let speaking = false
-let cardSeq = 0
-
-function dimCards(): void {
-  if (stage.value.mode !== "cards") return
-  stage.value = { mode: "cards", cards: stage.value.cards.map((card) => ({ ...card, old: true })) }
-}
 
 function apply(display: StageDisplay | null): void {
   if (display === null) {
@@ -53,19 +44,20 @@ function apply(display: StageDisplay | null): void {
   const kind = display.kind
   const fresh = display.cards.map((card) => ({
     ...card,
-    key: `${card.route}-${card.goBack}-${++cardSeq}`,
+    key: `${card.route}-${card.goBack}`,
     kind,
     rescued: display.rescued,
-    old: false,
   }))
-  if (!display.append || stage.value.mode !== "cards") {
-    if (fresh.length) stage.value = { mode: "cards", cards: fresh }
-    else if (!display.append) stage.value = { mode: "list" }
+  if (!fresh.length) {
+    // An empty follow-up means "no other bus": what is shown stays.
+    if (!display.append) stage.value = { mode: "list" }
     return
   }
-  if (!fresh.length) return
-  const kept = stage.value.cards.map((card) => ({ ...card, old: true }))
-  stage.value = { mode: "cards", cards: [...kept, ...fresh].slice(-MAX_CARDS) }
+  const kept =
+    display.append && stage.value.mode === "focus"
+      ? stage.value.chips.filter((chip) => !fresh.some((card) => card.key === chip.key))
+      : []
+  stage.value = { mode: "focus", chips: [...kept, ...fresh], focus: fresh[0].key, faded: false }
 }
 
 function flush(): void {
@@ -102,7 +94,13 @@ export function useStage() {
     cancel(): void {
       pending = undefined
       speaking = false
-      dimCards()
+      if (stage.value.mode === "focus") stage.value = { ...stage.value, faded: true }
+    },
+    /** The rider tapped another bus's chip. */
+    focus(key: string): void {
+      if (stage.value.mode === "focus" && stage.value.chips.some((chip) => chip.key === key)) {
+        stage.value = { ...stage.value, focus: key }
+      }
     },
     showList(): void {
       stage.value = { mode: "list" }

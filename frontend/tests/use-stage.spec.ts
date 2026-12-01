@@ -14,9 +14,10 @@ function cards(...routes: string[]): StageDisplay {
   }
 }
 
-function shownRoutes() {
+function shown() {
   const value = stage.stage.value
-  return value.mode === "cards" ? value.cards.map((card) => [card.route, card.old]) : value.mode
+  if (value.mode !== "focus") return value.mode
+  return { chips: value.chips.map((chip) => chip.route), focus: value.focus, faded: value.faded }
 }
 
 afterEach(() => stage.reset())
@@ -28,69 +29,76 @@ function show(display: StageDisplay | null) {
 }
 
 describe("voice stage", () => {
-  it("waits for the first spoken sentence before showing a turn's cards", () => {
+  it("waits for the first spoken sentence before focusing a turn's bus", () => {
     stage.beginTurn()
     stage.receive(cards("201"))
-    expect(stage.stage.value.mode).toBe("list")
+    expect(shown()).toBe("list")
     stage.speak()
-    expect(shownRoutes()).toEqual([["201", false]])
+    expect(shown()).toEqual({ chips: ["201"], focus: "201-0", faded: false })
   })
 
   it("shows a display that arrives after speaking started", () => {
     stage.beginTurn()
     stage.speak()
     stage.receive(cards("201"))
-    expect(shownRoutes()).toEqual([["201", false]])
+    expect(shown()).toEqual({ chips: ["201"], focus: "201-0", faded: false })
   })
 
   it("goes back to the list when the next turn shows nothing", () => {
     show(cards("201"))
     stage.beginTurn()
     stage.receive(null)
-    expect(stage.stage.value.mode).toBe("cards")
+    expect(stage.stage.value.mode).toBe("focus")
     stage.speak()
-    expect(stage.stage.value.mode).toBe("list")
+    expect(shown()).toBe("list")
   })
 
   it("keeps the screen when a turn sends no display at all", () => {
     show(cards("201"))
     stage.beginTurn()
     stage.speak()
-    expect(shownRoutes()).toEqual([["201", false]])
+    expect(shown()).toEqual({ chips: ["201"], focus: "201-0", faded: false })
   })
 
-  it("appends follow-up buses, fades the earlier ones and keeps at most two", () => {
+  it("adds follow-up buses as chips and focuses the newest", () => {
     show(cards("301"))
     show({ ...cards("201"), append: true })
-    expect(shownRoutes()).toEqual([["301", true], ["201", false]])
-    show({ ...cards("7"), append: true })
-    expect(shownRoutes()).toEqual([["201", true], ["7", false]])
+    expect(shown()).toEqual({ chips: ["301", "201"], focus: "201-0", faded: false })
+    show({ ...cards("301"), append: true })
+    expect(shown()).toEqual({ chips: ["201", "301"], focus: "301-0", faded: false })
   })
 
   it("leaves the screen alone when a follow-up finds no other bus", () => {
     show(cards("301"))
     show({ ...cards(), append: true })
-    expect(shownRoutes()).toEqual([["301", false]])
+    expect(shown()).toEqual({ chips: ["301"], focus: "301-0", faded: false })
   })
 
-  it("fades shown cards and drops the unspoken display on barge-in", () => {
+  it("fades the focus and drops the unspoken display on barge-in", () => {
     show(cards("301"))
     stage.beginTurn()
     stage.receive(cards("202"))
     stage.cancel()
-    expect(shownRoutes()).toEqual([["301", true]])
     stage.speak()
-    expect(shownRoutes()).toEqual([["301", true]])
+    expect(shown()).toEqual({ chips: ["301"], focus: "301-0", faded: true })
   })
 
-  it("replaces cards on a new question and marks a rescued guess", () => {
+  it("replaces the chips on a new question and marks a rescued guess", () => {
     show(cards("301"))
     show({ ...cards("202"), rescued: "斗南" })
     const value = stage.stage.value
-    expect(value.mode === "cards" && value.cards.map((card) => [card.route, card.rescued])).toEqual([["202", "斗南"]])
+    expect(value.mode === "focus" && value.chips.map((chip) => [chip.route, chip.rescued])).toEqual([["202", "斗南"]])
   })
 
-  it("highlights rows instead of showing cards", () => {
+  it("lets the rider switch to another chip", () => {
+    show(cards("301", "201"))
+    stage.focus("201-0")
+    expect(shown()).toEqual({ chips: ["301", "201"], focus: "201-0", faded: false })
+    stage.focus("999-0")
+    expect(shown()).toEqual({ chips: ["301", "201"], focus: "201-0", faded: false })
+  })
+
+  it("highlights rows instead of focusing a route", () => {
     show({ kind: "highlight", cards: [], routes: ["201", "7"], append: false, rescued: null })
     expect(stage.stage.value).toEqual({ mode: "highlight", routes: ["201", "7"] })
   })

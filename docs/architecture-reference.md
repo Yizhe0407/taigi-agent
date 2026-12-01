@@ -130,7 +130,7 @@ frontend/
 ```
 
 - `App.vue`：Kiosk shell，只放 router view。
-- `features/departures/`：資料以 `EventSource`（`/api/departures/stream`）為主，斷線時自動降級為輪詢。開啟語音後，左欄換成小芸（從「讓小芸幫您」按鈕展開），右欄換成 `VoiceStage`：上方是下一班資訊條，下方依 `composables/useStage.ts` 顯示列表、列表標亮或路線卡片（`StageRouteCard`，站序與車輛位置的畫法在 `utils/stage-line.ts`）。`useStage` 先收著這一輪的 `display`，第一句字幕開播才套用；插話時已顯示的卡片變淡、還沒講的丟掉；追問時舊卡片變淡保留，最多兩張。對話中按「規劃路線」會先結束對話再跳頁。
+- `features/departures/`：資料以 `EventSource`（`/api/departures/stream`）為主，斷線時自動降級為輪詢。開啟語音後，格線改成左窄右寬，左欄換成小芸（從「讓小芸幫您」按鈕展開），右欄換成 `VoiceStage`：上方是下一班資訊條，下方依 `composables/useStage.ts` 顯示列表、列表標亮或焦點路線。焦點路線（`StageFocus`）一次畫一條路線的直式站序，列數依欄高決定，摺疊、終點與車輛位置的規則在 `utils/stage-line.ts`；同一段對話提到的其他車排成籤，點籤切換焦點。`useStage` 先收著這一輪的 `display`，第一句字幕開播才套用；插話時焦點變淡、還沒講的丟掉；追問時新車加成籤並取得焦點。對話中按「規劃路線」會先結束對話再跳頁。
 - `features/route-planner/`：destination picker、路線規劃 request、指定時間 wheel、公共自行車圖層；地圖顯示當前站牌名稱與方向。
 - `features/admin/`：token 僅保存於目前瀏覽器 `sessionStorage`。地圖搜尋選站與方向後，由後端驗證站名並套用 canonical 座標。
 - `features/agent-chat/`：小芸的對話 session 管理，整合 WebRTC 語音串流、字幕、共用對話上下文，並保留 REST fallback。`AgentColumn` 填滿首頁左欄；左上聊天圖示打開文字對話，右上結束對話，字幕旁是規劃路線。Live2D 表情由 `live2d/expressionStates.ts` 依對話狀態切換。
