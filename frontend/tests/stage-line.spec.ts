@@ -48,10 +48,26 @@ describe("stageLine", () => {
     expect(text(line.rows)).toEqual(["起站", "⋮2", "斗六火車站:here", "大學路", "⋮2"])
   })
 
-  it("picks the nearest bus that has not passed this stop", () => {
-    const line = stageLine(stops, [bus(1, true), bus(3, true), bus(5, false)], "雲科大", true, 10)!
-    expect(line.progress).toBe("車子在 中站，下一站就到")
-    expect(text(line.rows)[0]).toBe("中站")
+  it("draws the bus this stop's estimate names, not the nearest one", () => {
+    const line = stageLine(stops, [bus(1, true, "PARKED"), bus(2, false), bus(3, true, "OTHER")], "雲科大", true, 10)!
+    expect(line.progress).toBe("車子剛開過 斗六國小，再 2 站到這裡")
+    expect(line.vehicle).toBe("OURS")
+    expect(text(line.rows)[0]).toBe("斗六國小")
+  })
+
+  it("draws no bus when this stop's estimate names none", () => {
+    const waiting = stops.map((stop) => ({ ...stop, carId: null }))
+    const line = stageLine(waiting, [bus(1, false, "PARKED")], "雲科大", true, 10)!
+    expect(line.bus).toBeNull()
+    expect(line.vehicle).toBeNull()
+    expect(line.progress).toBe("")
+    expect(text(line.rows)[0]).toBe("斗六火車站:here")
+  })
+
+  it("draws no bus when the named bus is already past this stop", () => {
+    const line = stageLine(stops, [bus(5, false)], "雲科大", true, 10)!
+    expect(line.bus).toBeNull()
+    expect(line.progress).toBe("")
   })
 
   it("says the bus is pulling in when it is at this stop", () => {

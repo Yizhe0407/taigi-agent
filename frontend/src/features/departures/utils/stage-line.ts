@@ -68,11 +68,15 @@ export function stageLine(
 
   const dest = destination === null ? -1 : stops.findIndex((stop, i) => i > here && stop.name === destination)
 
+  // The bus drawn is the one this stop's estimate names, so the line, the
+  // plate and the minutes always describe the same bus. The nearest bus by
+  // position may be parked at the origin or not stopping here.
+  const carId = stops[here].carId
   const approaching =
-    withBus && buses
-      ? buses
-          .filter((bus) => bus.seq < hereSeq || (bus.seq === hereSeq && bus.arriving))
-          .sort((a, b) => b.seq - a.seq)[0]
+    withBus && buses && carId
+      ? buses.find(
+          (bus) => bus.vehicleId === carId && (bus.seq < hereSeq || (bus.seq === hereSeq && bus.arriving)),
+        )
       : undefined
   const busIndex = approaching ? stops.findIndex((stop) => stop.seq === approaching.seq) : -1
   const arriving = approaching?.arriving ?? false
