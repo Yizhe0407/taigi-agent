@@ -667,3 +667,51 @@ def test_reply_guard_checks_respond_directly_against_real_tool_results():
 
     assert reply == "歹勢，這個我不確定，麻煩再問一次。"
     assert session.messages[-1] == {"role": "assistant", "content": reply}
+
+
+def _after_route_query():
+    return [
+        {"role": "user", "content": "201幾分鐘到"},
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "get_arrivals_here", "arguments": '{"route": "201"}'}}],
+        },
+        {"role": "tool", "tool_call_id": "c1", "content": "往斗六：約五分鐘後到這站"},
+        {"role": "assistant", "content": "201約五分鐘後到這站。"},
+    ]
+
+
+def test_follow_up_runs_the_router_tool_without_the_llm():
+    seen = {}
+
+    async def get_other_arrivals(destination=None, said=None):
+        seen.update(destination=destination, said=said)
+        return "還有一班是7700，約九分鐘後到這站。"
+
+    session = make_session([], tool_handlers={"get_other_arrivals": get_other_arrivals})
+    session.messages = _after_route_query()
+
+    reply = asyncio.run(session.respond("還有別台嗎"))
+
+    assert reply == "還有一班是7700，約九分鐘後到這站。"
+    assert seen == {"destination": None, "said": ["201"]}
+    assert session.client.chat.completions.calls == []
+    roles = [m["role"] for m in session.messages[4:]]
+    assert roles == ["user", "assistant", "tool", "assistant"]
+    assert session.messages[5]["tool_calls"][0]["function"]["name"] == "get_other_arrivals"
+    assert session.messages[-1] == {"role": "assistant", "content": reply}
+
+
+def test_failed_router_tool_falls_back_to_the_llm():
+    async def get_other_arrivals(destination=None, said=None):
+        raise RuntimeError("boom")
+
+    session = make_session(
+        [llm_response(assistant_message("7700約九分鐘後到這站。"))],
+        tool_handlers={"get_other_arrivals": get_other_arrivals},
+    )
+    session.messages = _after_route_query()
+
+    assert asyncio.run(session.respond("還有別台嗎")) == "7700約九分鐘後到這站。"
+    assert [m["role"] for m in session.messages[4:]] == ["user", "assistant"]

@@ -27,6 +27,7 @@ from services.departures.provider import (
 from services.departures.renderers import (
     render_arrivals,
     render_arrivals_to_destination,
+    render_other_arrivals,
     render_route_stops,
     render_routes_at_stop,
     render_stop_arrival_statuses,
@@ -76,6 +77,7 @@ __all__ = [
     "render_route_stops",
     "render_stop_on_route",
     "render_arrivals_to_destination",
+    "render_other_arrivals",
     "render_routes_at_stop",
     # constants & internals (used by tests / tools)
     "TAIPEI_TZ",

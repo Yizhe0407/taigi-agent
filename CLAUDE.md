@@ -65,6 +65,7 @@ pnpm dev
 - **TDX 認證**：`TDX_CLIENT_ID` / `TDX_CLIENT_SECRET` 放 `.env`；token 用 OAuth2 client_credentials 自動取得並快取。
 - 站名/路線沒有人工縮寫對照表；ASR 聽錯救援由工具自己做：查無時 renderer 用音近排序（`departures/fuzzy_match`）挑第一名重查一次，把真實狀態連同確認句前綴回給 LLM（`renderers._rescue_or`）；LLM 只改寫成「你是要問 X 嗎？X…」，不再呼叫工具。prompt 端規則在 `agent/prompt.py`【聽錯救援】。
 - 截斷 messages 必須以 tool-call 輪次為單位，不能讓 `tool_call_id` 失去對應 tool result。
+- 聊天與語音每個請求都從 SQLite 的 messages 重建 session（`api/chat._rehydrate_session`），`ConvState` 不會保存；跨輪狀態要用程式從 messages 推導（見 `tools/intent_rules.follow_up_args`）。
 - Tool round limit 達上限時，不可先把新的 assistant `tool_calls` append 進 history 再跳出。
 - `.agent_state/` 是 runtime state（`sessions.db`、`kiosk_config.json`），已由 `.gitignore` 排除；測試要把寫入路徑指向 `tmp_path`（如 `ChatSessionStore(tmp_path / "sessions.db")`）。
 - `load_dotenv()` 必須在依賴 env 的 import 之前。

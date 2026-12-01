@@ -1,10 +1,11 @@
 from typing import Any
 
-from tools.intent_rules import DIRECT_RESPONSE_POOL, pick_direct_response
+from tools.intent_rules import DIRECT_RESPONSE_POOL, FOLLOW_UP_TOOL, pick_direct_response
 from tools.kiosk_bus import (
     check_stop_on_route,
     get_arrivals_here,
     get_arrivals_to_destination,
+    get_other_arrivals,
     get_route_stops,
     get_routes_at_stop,
     get_routes_at_stop_here,
@@ -175,4 +176,6 @@ TOOL_HANDLERS: dict = {
     "get_routes_at_stop": get_routes_at_stop,
     "get_routes_at_stop_here": get_routes_at_stop_here,
     "check_stop_on_route": check_stop_on_route,
+    # No schema: only the router calls it, so the model can't pick it by imitation.
+    FOLLOW_UP_TOOL: get_other_arrivals,
 }

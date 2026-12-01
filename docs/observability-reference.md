@@ -113,7 +113,7 @@ context trim、tool round limit 這類運維訊息直接出現在 trace 時間�
 | `agent.llm.retry` | Counter | {retry} | `agent.llm.operation`, `error.type` | LLM retry 次數 |
 | `agent.tool.duration` | Histogram | s | `agent.tool.name`, `agent.outcome` | 單次 tool handler 耗時 |
 | `agent.tool.error` | Counter | {error} | `agent.tool.name`, `error.type` | Tool dispatch / handler 失敗 |
-| `agent.turn` | Counter | {turn} | `agent.router.path`（canned/llm）, `agent.router.intent`, `agent.outcome`（ok/tool_round_limit/error） | 完成的對話輪數；canned vs LLM 比例與失敗率直接可畫 |
+| `agent.turn` | Counter | {turn} | `agent.router.path`（canned/router_tool/llm）, `agent.router.intent`, `agent.outcome`（ok/tool_round_limit/error） | 完成的對話輪數；canned vs LLM 比例與失敗率直接可畫 |
 | `agent.reply.rejected` | Counter | {sentence} | `agent.reply.reason`（question/unknown_time/unknown_number/too_long） | 被回覆驗證擋下的句子；持續上升代表模型或 prompt 退化，或驗證規則誤擋 |
 | `agent.turn.tool_rounds` | Histogram | {round} | `agent.outcome` | 單輪 LLM 路徑消耗的 tool-call 輪數；分布右移代表 prompt 或工具描述退化 |
 

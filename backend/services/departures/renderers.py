@@ -84,14 +84,18 @@ def _with_schedule(status_text: str, scheduled_time: str | None) -> str:
 
 
 def _incoming_status_text(c: StopClassification) -> str:
+    return _incoming_text(c.status_text, c.scheduled_time)
+
+
+def _incoming_text(status_text: str, scheduled_time: str | None) -> str:
     """Status of a bus heading *to the kiosk*, as the rider should hear it.
 
     A relative-time ETA (ends with 後) is anchored to a place — 到這站 — so it
     contrasts with 抵達{destination} instead of both ending in 站; that
     distinction matters for elderly riders and the line is read verbatim.
     """
-    anchored = f"{c.status_text}到這站" if c.status_text.endswith("後") else c.status_text
-    return _with_schedule(anchored, c.scheduled_time)
+    anchored = f"{status_text}到這站" if status_text.endswith("後") else status_text
+    return _with_schedule(anchored, scheduled_time)
 
 
 async def _resolve_route_estimate(
@@ -366,11 +370,11 @@ def _boarding_status(
     direction: int | Direction,
     canonical_dest: str,
     now: datetime,
-) -> tuple[str, int, DepartureSection]:
-    """One direction's kiosk-side status text, with its sort key and section."""
+) -> tuple[str, str, int, DepartureSection]:
+    """One direction's kiosk-side status: (status, destination suffix, sort key, section)."""
     kiosk_rows = _rows_for_stop(data, kiosk_stop, direction)
     if not kiosk_rows:
-        return "無即時資料", 9999, DepartureSection.UNKNOWN
+        return "無即時資料", "", 9999, DepartureSection.UNKNOWN
 
     boarding = kiosk_rows[0]
     c = _classify_stop(boarding, now)
@@ -384,7 +388,7 @@ def _boarding_status(
         [row for row in data if _name_matches(canonical_dest, row.stop_name) and row.direction == Direction(direction) and (row.sequence or 0) > boarding_seq]
     )
     dest_suffix = _dest_arrival_text(dest_rows, boarding, canonical_dest, now)
-    return f"{_incoming_status_text(c)}{dest_suffix}", c.sort_minutes, c.section
+    return _incoming_status_text(c), dest_suffix, c.sort_minutes, c.section
 
 
 class _RouteHit(NamedTuple):
@@ -394,6 +398,7 @@ class _RouteHit(NamedTuple):
     sort_minutes: int
     section: DepartureSection
     route_name: str
+    status: str  # kiosk-side status alone, for the follow-up sentence
 
 
 @dataclass(frozen=True)
@@ -457,8 +462,8 @@ async def _route_arrival_hits(
         if _name_matches(kiosk_stop, dir_label.removeprefix("往")):
             dir_label = "（循環）"
 
-        status_text, sort_minutes, section = _boarding_status(data, kiosk_stop, direction, canonical, now)
-        hits.append(_RouteHit(f"{match.route_name} {dir_label}：{status_text}", sort_minutes, section, match.route_name))
+        status, dest_suffix, sort_minutes, section = _boarding_status(data, kiosk_stop, direction, canonical, now)
+        hits.append(_RouteHit(f"{match.route_name} {dir_label}：{status}{dest_suffix}", sort_minutes, section, match.route_name, status))
     return hits
 
 
@@ -474,10 +479,12 @@ def _pick_canonical_destination(matches: list[_DestinationMatch]) -> str:
 
 
 def _summarize_route_hits(raw: list[_RouteHit], canonical: str) -> str:
-    """Sort route hits by ETA and return only the single most relevant status group.
+    """Sort route hits by ETA and return only the single fastest bus.
 
-    Only the highest-priority section (AVAILABLE, then NOT_DEPARTED) is
-    returned so the LLM sees one consistent situation. When every route has run
+    The rider asked how to get there, so the answer is one bus. The model
+    can't mention a bus it never sees, which is how 「只報最快那班」 holds;
+    「還有別台嗎」 then walks the rest via `render_other_arrivals`. The
+    highest-priority section (AVAILABLE, then NOT_DEPARTED) wins. When every route has run
     its last bus, the per-route "末班駛離" lines collapse into one closed
     conclusion: the 4B re-read the granular list as 無直達, conflating "no bus
     left today" with "no such route". The wording avoids 沒有 so it can't slip
@@ -488,15 +495,103 @@ def _summarize_route_hits(raw: list[_RouteHit], canonical: str) -> str:
     still true — and that arrival times are unavailable right now, instead of
     a 無即時資料 line per route for the model to read out.
     """
+    fastest = _fastest_hit(raw)
+    if fastest is not None:
+        return fastest.text
     by_eta = sorted(raw, key=lambda hit: hit.sort_minutes)
-    for section in (DepartureSection.AVAILABLE, DepartureSection.NOT_DEPARTED):
-        group = [hit.text for hit in by_eta if hit.section == section]
-        if group:
-            return "\n".join(group)
     if any(hit.section == DepartureSection.LAST_DEPARTED for hit in by_eta):
         return f"去{canonical}的公車今天班次都跑完了，末班已經開走囉。"
     routes = "、".join(dict.fromkeys(hit.route_name for hit in raw))
     return f"去{canonical}可以搭{routes}，不過現在查不到即時到站時間，請稍後再問一次。"
+
+
+def _fastest_hit(hits: list[_RouteHit]) -> _RouteHit | None:
+    by_eta = sorted(hits, key=lambda hit: hit.sort_minutes)
+    for section in (DepartureSection.AVAILABLE, DepartureSection.NOT_DEPARTED):
+        for hit in by_eta:
+            if hit.section == section:
+                return hit
+    return None
+
+
+async def _destination_hits(
+    destination: str,
+    kiosk_stop: str,
+    go_back: int | None,
+) -> tuple[list[_RouteHit], str] | None:
+    """Live hits for every route reaching `destination`, plus its canonical name.
+
+    None when route data is unavailable or nothing (not even the closest
+    sounding stop) matches.
+    """
+    provider = get_provider()
+    route_info = await _safe_provider_call(provider.load_route_info(kiosk_stop))
+    if not route_info:
+        return None
+    matches, all_stops = _match_destination(route_info, kiosk_stop, go_back, destination)
+    if not matches:
+        candidates = _fuzzy_candidates(destination, all_stops)
+        if not candidates:
+            return None
+        matches, _ = _match_destination(route_info, kiosk_stop, go_back, candidates[0][0])
+        if not matches:
+            return None
+
+    hits = await _gather_hits(matches, provider, kiosk_stop, route_info)
+    return hits, _pick_canonical_destination(matches)
+
+
+async def _gather_hits(
+    matches: list[_DestinationMatch],
+    provider: BusProvider,
+    kiosk_stop: str,
+    route_info: dict[str, RouteInfo],
+) -> list[_RouteHit]:
+    now = datetime.now(TAIPEI_TZ)
+    # Bounded so a destination served by many routes can't burst the upstream
+    # rate limit on a cold cache.
+    sem = asyncio.Semaphore(3)
+
+    async def _guarded(match: _DestinationMatch) -> list[_RouteHit]:
+        async with sem:
+            return await _route_arrival_hits(match, provider, kiosk_stop, route_info, now)
+
+    results = await asyncio.gather(*(_guarded(match) for match in matches))
+    return [hit for hits in results for hit in hits]
+
+
+async def render_other_arrivals(
+    destination: str | None,
+    said: list[str],
+    kiosk_stop: str,
+    go_back: int | None = None,
+) -> str:
+    """Answer 「還有別台嗎」: the fastest bus not among `said` routes.
+
+    With a destination, only routes reaching it count; without one, any
+    route at the stop. Spoken as-is, without the LLM.
+    """
+    said_set = set(said)
+    if destination is not None:
+        found = await _destination_hits(destination, kiosk_stop, go_back)
+        if found is None:
+            return _QUERY_FAILED
+        hits, canonical = found
+        nxt = _fastest_hit([hit for hit in hits if hit.route_name not in said_set])
+        if nxt is None:
+            return f"去{canonical}沒有別台車了喔。"
+        return f"還有一班是{nxt.route_name}，{nxt.status.replace('未發車', '還沒發車', 1)}。"
+
+    try:
+        snapshot = await build_departure_snapshot(kiosk_stop, go_back)
+    except DepartureSnapshotUnavailable:
+        return _QUERY_FAILED
+    for section in (DepartureSection.AVAILABLE, DepartureSection.NOT_DEPARTED):
+        for r in snapshot.routes:
+            if r.section == section and r.route not in said_set:
+                status = _incoming_text(r.status_text, r.scheduled_time).replace("未發車", "還沒發車", 1)
+                return f"還有一班是{r.route}，{status}。"
+    return "目前沒有別台車了喔。"
 
 
 async def render_arrivals_to_destination(
@@ -541,17 +636,7 @@ async def render_arrivals_to_destination(
             _miss,
         )
 
-    now = datetime.now(TAIPEI_TZ)
-    # Bounded so a destination served by many routes can't burst the upstream
-    # rate limit on a cold cache.
-    sem = asyncio.Semaphore(3)
-
-    async def _guarded(match: _DestinationMatch) -> list[_RouteHit]:
-        async with sem:
-            return await _route_arrival_hits(match, provider, kiosk_stop, route_info, now)
-
-    results = await asyncio.gather(*(_guarded(match) for match in matches))
-    raw = [hit for hits in results for hit in hits]
+    raw = await _gather_hits(matches, provider, kiosk_stop, route_info)
     return _summarize_route_hits(raw, _pick_canonical_destination(matches))
 
 

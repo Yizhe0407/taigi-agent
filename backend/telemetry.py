@@ -181,7 +181,9 @@ class AgentTelemetry:
         self._turns = agent_meter.create_counter(
             "agent.turn",
             unit="{turn}",
-            description=("Completed agent turns. Attributes: agent.router.path (canned/llm), agent.router.intent, agent.outcome (ok/tool_round_limit/error)."),
+            description=(
+                "Completed agent turns. Attributes: agent.router.path (canned/router_tool/llm), agent.router.intent, agent.outcome (ok/tool_round_limit/error)."
+            ),
         )
         self._turn_tool_rounds = agent_meter.create_histogram(
             "agent.turn.tool_rounds",

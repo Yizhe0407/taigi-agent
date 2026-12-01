@@ -9,9 +9,12 @@
 
 from __future__ import annotations
 
+import json
+import uuid
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from contextlib import aclosing
 from dataclasses import dataclass
+from types import SimpleNamespace
 from typing import Any, Protocol
 
 from agent.context import (
@@ -255,9 +258,9 @@ class AgentSession:
 
     async def respond_stream(self, user_input: str) -> AsyncGenerator[str, None]:
         """串流回覆：yield 可直接播報/顯示的文字片段（已 normalize、句子級）。"""
-        # Router gate: canned-response intents (Rules 1-3) short-circuit
+        # Router gate: canned replies and router-named tools short-circuit
         # before any LLM cost. Everything else goes to the LLM loop.
-        decision = self.router.classify(user_input, self.conv_state)
+        decision = self.router.classify(user_input, self.conv_state, self.messages)
 
         if decision.canned_response is not None:
             with self.telemetry.start_span(
@@ -278,9 +281,49 @@ class AgentSession:
             yield decision.canned_response
             return
 
+        if decision.tool_call is not None:
+            reply = await self._router_tool_turn(user_input, decision)
+            if reply is not None:
+                yield reply
+                return
+
         async with aclosing(self._llm_respond_stream(user_input, intent=decision.intent)) as stream:
             async for chunk in stream:
                 yield chunk
+
+    async def _router_tool_turn(self, user_input: str, decision: Decision) -> str | None:
+        """Run the tool the router named and speak its result, without the LLM.
+
+        History gets the same user → tool call → tool result → reply shape as
+        an LLM turn, so later turns (and the router itself) can read what was
+        asked. A failed tool returns None and leaves history untouched, so
+        the LLM handles the turn instead.
+        """
+        assert decision.tool_call is not None
+        name, args = decision.tool_call
+        call = SimpleNamespace(
+            id=f"router-{uuid.uuid4().hex[:12]}",
+            type="function",
+            function=SimpleNamespace(name=name, arguments=json.dumps(args, ensure_ascii=False)),
+        )
+        with self.telemetry.start_span(
+            "agent.turn",
+            {"agent.router.intent": decision.intent.value, "agent.router.path": "router_tool"},
+        ) as span:
+            [result] = await execute_tool_calls([call], self.tool_handlers, self.telemetry)
+            if result.is_error:
+                log_diagnostic("warn", f"router 指定的工具 {name} 失敗，改交給 LLM")
+                return None
+            reply = normalize_llm_output(result.message["content"])
+            self.messages.append({"role": "user", "content": user_input})
+            self.messages.append(assistant_message(SimpleNamespace(content=""), [call]))
+            self.messages.append(result.message)
+            self.messages.append({"role": "assistant", "content": reply})
+            self._trim()
+            self.telemetry.set_content(span, "agent.input.text", user_input)
+            self.telemetry.set_content(span, "agent.reply.text", reply)
+            self.telemetry.record_turn(path="router_tool", intent=decision.intent.value, outcome="ok", tool_rounds=1)
+        return reply
 
     async def _llm_respond_stream(
         self,

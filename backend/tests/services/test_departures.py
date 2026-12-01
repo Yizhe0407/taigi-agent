@@ -615,24 +615,67 @@ def test_render_arrivals_mishearing_auto_resolves_top_candidate(use_provider):
 # ── render_arrivals_to_destination ───────────────────────────────────────────
 
 
-def test_render_arrivals_to_destination_returns_all_sorted(use_provider):
-    """All routes with real-time data are returned sorted by ETA for LLM to reason over."""
+def _two_routes_to_station(use_provider):
+    def rows(seconds):
+        return [
+            {"direction": 0, "stop_sequence": 1, "stop_name": "雲林科技大學", "stop_status": 0, "estimate_seconds": seconds},
+            {"direction": 0, "stop_sequence": 2, "stop_name": "斗六火車站", "stop_status": 0, "estimate_seconds": seconds + 720},
+        ]
+
     use_provider(
         FakeBusProvider(
             route_info={
                 "201": {"id": "201", "go_dest": "斗六火車站", "back_dest": "雲林科技大學"},
                 "301": {"id": "301", "go_dest": "斗六火車站", "back_dest": "雲林科技大學"},
             },
-            route_estimate=[
-                {"direction": 0, "stop_sequence": 1, "stop_name": "雲林科技大學", "stop_status": 0, "estimate_seconds": 480},
-                {"direction": 0, "stop_sequence": 2, "stop_name": "斗六火車站", "stop_status": 0, "estimate_seconds": 1200},
+            route_estimate_by_id={"201": rows(900), "301": rows(480)},
+        )
+    )
+
+
+def test_render_arrivals_to_destination_returns_only_the_fastest(use_provider):
+    """The model can't volunteer a second bus it never sees; follow-ups get the rest."""
+    _two_routes_to_station(use_provider)
+
+    result = asyncio.run(departures.render_arrivals_to_destination("斗六火車站", "雲林科技大學"))
+
+    assert result.startswith("301 ")
+    assert "八分" in result
+    assert "201" not in result
+
+
+def test_render_other_arrivals_walks_the_rest_of_a_destination(use_provider):
+    _two_routes_to_station(use_provider)
+
+    def other(said):
+        return asyncio.run(departures.render_other_arrivals("斗六火車站", said, "雲林科技大學"))
+
+    assert other(["301"]) == "還有一班是201，約十五分鐘後到這站。"
+    assert other(["301", "201"]) == "去斗六火車站沒有別台車了喔。"
+
+
+def test_render_other_arrivals_without_destination_uses_the_whole_stop(use_provider):
+    use_provider(
+        FakeBusProvider(
+            route_info={
+                "201": {"id": "201", "go_dest": "雲林科技大學", "back_dest": "高鐵雲林站"},
+                "301": {"id": "301", "go_dest": "雲林科技大學", "back_dest": "斗六"},
+                "7000D": {"id": "7000D", "go_dest": "台北站", "back_dest": "梅山站"},
+            },
+            eta_at_stop=[
+                {"sub_route_name": "201", "direction": 1, "stop_status": 0, "estimate_seconds": 120},
+                {"sub_route_name": "301", "direction": 1, "stop_status": 0, "estimate_seconds": 720},
+                {"sub_route_name": "7000D", "direction": 1, "stop_status": 1, "estimate_seconds": None},
             ],
         )
     )
-    result = asyncio.run(departures.render_arrivals_to_destination("斗六火車站", "雲林科技大學"))
-    assert "201" in result
-    assert "301" in result
-    assert "八分" in result
+
+    def other(said):
+        return asyncio.run(departures.render_other_arrivals(None, said, "雲林科技大學"))
+
+    assert other(["201"]) == "還有一班是301，約十二分鐘後到這站。"
+    assert other(["201", "301"]) == "還有一班是7000D，還沒發車。"
+    assert other(["201", "301", "7000D"]) == "目前沒有別台車了喔。"
 
 
 def test_render_arrivals_to_destination_no_dest_eta_when_kiosk_not_departed(use_provider):

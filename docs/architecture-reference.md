@@ -5,7 +5,8 @@
 ## 核心邊界
 
 - `AgentSession` 是 harness orchestration，不放公車領域邏輯。
-- `IntentRouter` 用 Python regex 處理固定回覆；其餘請求交由 LLM 判斷並派送工具。`ConvState` 追蹤對話狀態，不靠 LLM 從 messages 推斷。
+- `IntentRouter` 用 Python regex 決定不經 LLM 的回覆：Rule 1-3 回固定句；Rule 4 是「還有別台嗎」類追問，指定 `get_other_arrivals` 由 session 直接執行、結果原樣播出（`_router_tool_turn`，歷史照樣記成 tool call + result）。其餘請求交由 LLM 判斷並派送工具。
+- 聊天與語音每個請求都用 `api/chat._rehydrate_session` 從 SQLite 的 messages 重建 session，`ConvState` 不會保存。跨輪狀態要用程式從 messages 推導，不交給 LLM 推斷：例如追問時 `tools/intent_rules.follow_up_args` 找出最近一次到站查詢與之後講過的路線。
 - 公車資料來源集中在 provider，分類與決策集中在 service，Agent 看到的是 tool facade 回傳的字串。
 - 路線規劃不是聊天文字 tool；前端確認目的地座標後呼叫 `POST /api/route-plans`。
 - Context 以輪為單位截斷：超過 `MAX_EXCHANGES=6` 輪或 token budget 時一次砍到剩 `KEEP_EXCHANGES=2` 輪，不逐輪滑動，讓 LLM server 的 prompt cache 在兩次截斷之間能沿用整段歷史；過長 tool result 直接截斷成預覽（不另外保存完整內容），避免單則訊息吃光 budget。
@@ -79,7 +80,7 @@ backend/
 ### Agent
 
 - `agent/session.py`：messages、router gate、tool-call loop、context recovery。
-- `agent/router.py`：`IntentRouter`、`ConvState`、`Decision` — regex-based intent classification。
+- `agent/router.py`：`IntentRouter`、`ConvState`、`Decision` — regex-based intent classification；`Decision` 帶固定回覆、router 指定的工具，或交給 LLM。
 - `agent/llm_client.py`：OpenAI-compatible LLM call、retry/backoff、context overflow。
 - `agent/tool_dispatch.py`：tool call parse 與 dispatch；每次工具呼叫給 3 秒上游預算。
 - `agent/tools.py`：`TOOL_SCHEMAS` 與 `TOOL_HANDLERS`。
@@ -104,7 +105,7 @@ backend/
 - `services/taigi_tts.py`：TTS config、Tailo 切段、`synthesize_segments` 有界並發派送；`prepare_tailo()` 收斂 normalize → text-process → split 的共用序列，`api/tts.py` 與 `voice/tts_taigi.py` 各自接手錯誤轉換與音訊解碼（WAV vs PCM）。
 - `services/kiosk_config.py`：Runtime kiosk 設定 singleton（stop_name、direction、lat/lon）；先原子落盤再發布記憶體狀態，並用 mtime 觀察其他 worker 的更新。持久化至 `.agent_state/kiosk_config.json`，預設雲林科技大學／回程。
 - `services/departures/`：離站決策唯一分類來源，只讀 provider-neutral `StopStatus`、`seconds_until_arrival(now)` 與 `RouteInfo`。狀態門檻在 `classification.py`（≤3 分即將到站、≤20 分可以等）。
-  目的地查詢（`render_arrivals_to_destination`）先用 `RouteInfo` 靜態站序判斷哪些路線在本站之後會到目的地（不含上車點本身，循環路線回到本站的那一站仍算），只對命中的路線抓即時 route estimate；查無與聽錯救援的候選也全由靜態站序產生，不打上游。
+  目的地查詢（`render_arrivals_to_destination`）先用 `RouteInfo` 靜態站序判斷哪些路線在本站之後會到目的地（不含上車點本身，循環路線回到本站的那一站仍算），只對命中的路線抓即時 route estimate；查無與聽錯救援的候選也全由靜態站序產生，不打上游。結果只回最快的一班，模型看不到其他車就不會主動多報；其餘由追問的 `render_other_arrivals` 依到站時間逐班給出（排除已講過的路線，沒有目的地時改看全站）。
 - `services/route_plans.py`：OTP 路線規劃 facade、Kiosk 起點、雲林邊界、view model。
 - `services/bike.py`：公共自行車 normalized station cache、provider switching、距離查詢；服務層與 `/api/bike/*` 一律用中立的 bike 命名。
 - `services/stop_catalog.py`：TDX / GTFS 更新流程產生的雲林 stop index。

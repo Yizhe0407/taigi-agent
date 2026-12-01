@@ -4,6 +4,7 @@ Patterns and canned responses that belong to the kiosk bus domain, kept
 here so agent/router.py stays domain-agnostic.
 """
 
+import json
 import random
 import re
 
@@ -18,6 +19,48 @@ TIMETABLE_RE = re.compile(
 )
 
 TIMETABLE_CANNED_RESPONSE = "時刻表查不了，只能查下一班到站時間喔。"
+
+
+# 「還有別台嗎」類追問：答案取決於上一個查詢，由 router 直接查，不交給 LLM。
+# 4B 會照抄上一輪的工具呼叫（查過 201 就再查一次 201）。
+FOLLOW_UP_RE = re.compile(r"(別|其他|另外)(的|一)?(台|班|輛|路|條|車|公車|路線)|還有別的|^還有(嗎|呢)")
+# A place in the sentence makes it a new query (「別條路線會到虎尾嗎」), not a follow-up.
+NEW_PLACE_RE = re.compile(r"[去到停往]")
+FOLLOW_UP_TOOL = "get_other_arrivals"
+_QUERY_TOOLS = {"get_arrivals_here", "get_arrivals_to_destination", "get_stop_arrival_statuses_here", FOLLOW_UP_TOOL}
+_TIME_RE = re.compile(r"\d{1,2}:\d{2}|\d+\s*分鐘")
+_ROUTE_RE = re.compile(r"(?<![A-Za-z0-9])[A-Za-z]?\d{2,4}[A-Za-z]?(?![A-Za-z0-9])")
+
+
+def follow_up_args(messages: list[dict]) -> dict | None:
+    """Arguments for FOLLOW_UP_TOOL from the last bus query, or None if there is none.
+
+    Sessions are rebuilt from saved messages on every request, so ConvState
+    can't remember the query; the messages can. `said` lists every route
+    already named since that query, so each follow-up moves to the next bus.
+    """
+    for i in range(len(messages) - 1, -1, -1):
+        msg = messages[i]
+        if msg.get("role") != "assistant":
+            continue
+        for call in reversed(msg.get("tool_calls") or []):
+            name = call["function"]["name"]
+            if name == "respond_directly":
+                continue
+            if name not in _QUERY_TOOLS:
+                return None
+            try:
+                args = json.loads(call["function"]["arguments"] or "{}")
+            except json.JSONDecodeError:
+                return None
+            said = list(args.get("said") or [])
+            if name == "get_arrivals_here" and args.get("route"):
+                said.append(str(args["route"]).upper())
+            for later in messages[i + 1 :]:
+                if later.get("role") == "assistant" and isinstance(later.get("content"), str):
+                    said += [r.upper() for r in _ROUTE_RE.findall(_TIME_RE.sub(" ", later["content"]))]
+            return {"destination": args.get("destination"), "said": list(dict.fromkeys(said))}
+    return None
 
 
 # 社交（非公車）回應：語意由 LLM 分類，用詞由這裡的池子隨機挑。

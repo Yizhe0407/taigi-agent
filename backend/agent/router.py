@@ -1,18 +1,19 @@
 """Deterministic intent router for the kiosk bus agent.
 
 Classifies user input into one of N intents using regex/keyword rules —
-no LLM call. Handles only canned-response intents (Rules 1-3); all tool
-dispatch is handled by the LLM. UNKNOWN falls through to the LLM loop.
+no LLM call. Rules 1-3 answer with canned text; Rule 4 names a tool for the
+session to run and speak verbatim. Everything else (UNKNOWN) goes to the LLM.
 """
 
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from enum import Enum
 
 from pipeline.normalize import to_halfwidth
-from tools.intent_rules import TIMETABLE_CANNED_RESPONSE, TIMETABLE_RE
+from tools.intent_rules import FOLLOW_UP_RE, FOLLOW_UP_TOOL, NEW_PLACE_RE, TIMETABLE_CANNED_RESPONSE, TIMETABLE_RE, follow_up_args
 
 
 class Intent(Enum):
@@ -21,6 +22,7 @@ class Intent(Enum):
     ROUTE_ONLY = "route_only"
     REMOTE_DESTINATION = "remote_destination"
     TIMETABLE_UNSUPPORTED = "timetable_unsupported"
+    FOLLOW_UP = "follow_up"
     UNKNOWN = "unknown"
 
 
@@ -39,14 +41,15 @@ class ConvState:
 class Decision:
     """Outcome of `IntentRouter.classify`.
 
-    Exactly one of `canned_response` or `fallback_to_llm` is set: the router
-    only resolves canned-response intents, and everything else (including all
-    tool dispatch) falls through to the LLM. `next_state` (when not None)
-    replaces the session's ConvState after this turn.
+    Exactly one of `canned_response`, `tool_call` or `fallback_to_llm` is
+    set. `tool_call` is (tool name, arguments) whose result is the reply.
+    `next_state` (when not None) replaces the session's ConvState after this
+    turn.
     """
 
     intent: Intent
     canned_response: str | None = None
+    tool_call: tuple[str, dict] | None = None
     fallback_to_llm: bool = False
     next_state: ConvState | None = None
 
@@ -103,7 +106,7 @@ def _is_remote_destination(text: str) -> bool:
 class IntentRouter:
     """Deterministic classifier: user_input + ConvState -> Decision."""
 
-    def classify(self, user_input: str, state: ConvState) -> Decision:
+    def classify(self, user_input: str, state: ConvState, messages: Sequence[dict] = ()) -> Decision:
         text = to_halfwidth(user_input).strip()
         if not text:
             return Decision(intent=Intent.UNKNOWN, fallback_to_llm=True)
@@ -138,6 +141,12 @@ class IntentRouter:
                 canned_response=TIMETABLE_CANNED_RESPONSE,
                 next_state=replace(state, last_intent=Intent.TIMETABLE_UNSUPPORTED),
             )
+
+        # Rule 4: 「還有別台嗎」 after a bus query → next bus from that query.
+        if FOLLOW_UP_RE.search(text) and not NEW_PLACE_RE.search(text):
+            args = follow_up_args(list(messages))
+            if args is not None:
+                return Decision(intent=Intent.FOLLOW_UP, tool_call=(FOLLOW_UP_TOOL, args))
 
         # Everything else → LLM loop (tool dispatch handled by LLM).
         return Decision(intent=Intent.UNKNOWN, fallback_to_llm=True)

@@ -45,6 +45,11 @@ async def get_arrivals_to_destination(destination: str) -> str:
     return await departures.render_arrivals_to_destination(destination, kiosk_stop_name(), go_back=kiosk_go_back_filter())
 
 
+async def get_other_arrivals(destination: str | None = None, said: list[str] | None = None) -> str:
+    """「還有別台嗎」：上一個查詢裡還沒講過的最快一班（router 直接呼叫，LLM 看不到）。"""
+    return await departures.render_other_arrivals(destination, said or [], kiosk_stop_name(), go_back=kiosk_go_back_filter())
+
+
 async def get_arrivals_here(route: str) -> str:
     """查詢某路線下一班到本站的時間
 
