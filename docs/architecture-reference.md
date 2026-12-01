@@ -92,15 +92,17 @@ backend/
 - `providers/bus.py`：provider-neutral `BusProvider` Protocol 與 `RouteInfo`、`RouteAtStop`、`StopArrival`、`RouteStopEstimate` model。到站 row 帶絕對時刻 `arrival_at`，消費端用 `seconds_until_arrival(now)`，不直接讀 `eta_seconds`。`RouteInfo` 除去回終點外也帶靜態站序（`outbound_stops` / `inbound_stops`，依站序排列）。契約裡沒有任何上游欄位名或 status code，adapter 必須回傳完整 typed row。
 - `providers/http.py`：process-wide 共用 `httpx.AsyncClient`（連線池重用）；TTS/ASR/OTP/TDX 都透過它發請求，各呼叫點自帶 per-request timeout，app shutdown 時由 lifespan 關閉。
 - `providers/tdx_bus.py`：TDX 的 provider-neutral adapter；整合 City/InterCity endpoint，OAuth2、快取（見「快取」）與 retry 都封裝在 adapter 內。互動呼叫被 429 時不等 Retry-After，直接讓快取供舊資料。
+- `providers/fake_bus.py`：本機用的假公車資料，不打 TDX。路網 `providers/fake_bus_network.json` 由 `scripts/build_fake_bus_network.py` 從本機的雲林 GTFS（`otp/data/yunlin-gtfs.zip`）轉出，是真實的路線、站序與每班車時刻，只取星期規則、不看日期。到站時間依今天星期幾的班次隨真實時間倒數，站牌與路線兩邊的資料一致。
 - `providers/tdx_rate_limit.py`：每把 TDX 金鑰一個程序內共用的滑動視窗限速器（`TDX_RATE_LIMIT`，預設 5/min）。公車與單車 adapter 每個請求都先取額度；背景呼叫只能用約 60%，其餘留給有預算的互動呼叫；429 依 Retry-After 暫停整把金鑰。所有等待都在這裡，provider 不自己 sleep。
 - `upstream_deadline.py`：每次請求的上游時間預算（ContextVar）。工具呼叫與 Kiosk 畫面的到站讀取各給 3 秒；`providers/ttl_cache.py` 與 TDX adapter 依剩餘預算決定是否等待。
-- `services/departures/provider.py`：composition root，固定組裝 `TdxBusProvider`；換資料源就是在這裡換接線。`set_provider()` / `provider_override()` / `reset_provider()` 供測試替換。
+- `services/departures/provider.py`：composition root，依 `BUS_PROVIDER`（`tdx` 預設、`fake`）組裝 provider；換資料源就是在這裡換接線。`set_provider()` / `provider_override()` / `reset_provider()` 供測試替換。
 - `providers/otp.py`：OpenTripPlanner GraphQL provider。
 - `providers/bike.py`：provider-neutral bike contract 與 `BikeStation` model；上游沒提供的欄位一律留 `None`，不得以 0 代替（0 在前端等同「沒車可借」）。
 - `providers/tdx_bike.py`：TDX Bike adapter；OAuth、HTTP、native payload normalization 都封裝在 adapter 內。
+- `providers/fake_bike.py`：本機用的固定假單車站（斗六一帶），不打 TDX。
 - `providers/moovo_website.py`：MOOVO 官方城市地圖 adapter；只輸出官網能提供的站點座標與可借車數。
 - `providers/fallback_bike.py`：provider-neutral bike fallback。provider 拋錯或回空清單都視為不可用，往下一個來源退，只有非空快照才算命中。
-- `services/bike_provider.py`：bike provider composition root，可透過 `BIKE_PROVIDER_ORDER`（預設 `tdx,moovo_web`）或 `configure_providers()` 切換與加入 provider。
+- `services/bike_provider.py`：bike provider composition root，可透過 `BIKE_PROVIDER_ORDER`（預設 `tdx,moovo_web`，本機可設 `fake`）或 `configure_providers()` 切換與加入 provider。
 - `providers/asr.py`：ASR upstream provider（config 讀取 + multipart 上傳），供 `api/asr.py` 與 `voice/stt_breeze.py` 共用。
 - `services/taigi_tts.py`：TTS config、Tailo 切段、`synthesize_segments` 有界並發派送；`prepare_tailo()` 收斂 normalize → text-process → split 的共用序列，`api/tts.py` 與 `voice/tts_taigi.py` 各自接手錯誤轉換與音訊解碼（WAV vs PCM）。
 - `services/kiosk_config.py`：Runtime kiosk 設定 singleton（stop_name、direction、lat/lon）；先原子落盤再發布記憶體狀態，並用 mtime 觀察其他 worker 的更新。持久化至 `.agent_state/kiosk_config.json`，預設雲林科技大學／回程。

@@ -7,7 +7,7 @@
 - Python 3.12+、[uv](https://docs.astral.sh/uv/)、Node.js + pnpm
 - [process-compose](https://github.com/F1bonacc1/process-compose)（`brew install process-compose`）
 - OpenAI 相容的 LLM：本機 [llama.cpp](local-llm-llama-cpp.md)、Ollama、vLLM，或透過 [Cloudflare Tunnel](model-services-cloudflare.md) 使用遠端模型主機
-- TDX 金鑰（免費方案的額度很快會用完，見 [tdx-tiers.md](../tdx-tiers.md)）
+- TDX 金鑰（免費方案的額度很快會用完，見 [tdx-tiers.md](../tdx-tiers.md)；本機測試建議改用假資料，見「常用設定」）
 - Docker（選用，只有路線規劃與觀測需要）
 
 ## 啟動
@@ -46,6 +46,7 @@ cd frontend && pnpm install && pnpm dev
 
 ## 常用設定
 
+- 本機測試建議在 `backend/.env` 設 `BUS_PROVIDER=fake` 與 `BIKE_PROVIDER_ORDER=fake`，公車與單車都改用假資料，不會呼叫 TDX，也不會用掉額度。假路網在 `backend/providers/fake_bus_network.json`，是從本機雲林 GTFS 轉出的真實路線、站序與班次時刻（117 條路線、約 1,100 班車），到站時間依今天星期幾的班次隨真實時間倒數，所以平日與假日、早晚看到的狀態不同。重新下載 GTFS（`scripts/update_yunlin_gtfs.py`）後，執行 `uv run python scripts/build_fake_bus_network.py` 更新假路網。改完 `.env` 要重啟後端。
 - Vite 預設把 `/api` 轉送到本機 `8000`；要改目標，設定 `frontend/.env` 的 `VITE_API_PROXY_TARGET`。前端若跨 origin 直接呼叫 API，用 `API_CORS_ORIGINS` 開放來源。
 - 模型服務與後端在同一台機器時，`8000` 留給模型，後端改用其他 port（正式環境的後端使用 `127.0.0.1:8080`）。
 - 使用 vLLM 時，tool calling 需要加上 `--enable-auto-tool-choice --tool-call-parser hermes --reasoning-parser qwen3`。

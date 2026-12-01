@@ -12,6 +12,7 @@ from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 
 from providers.bike import BikeProvider, BikeProviderConfigError
+from providers.fake_bike import FakeBikeProvider
 from providers.fallback_bike import FallbackBikeProvider
 from providers.moovo_website import MoovoWebsiteProvider
 from providers.tdx_bike import TdxBikeProvider
@@ -21,6 +22,7 @@ ProviderFactory = Callable[[], BikeProvider]
 _PROVIDER_FACTORIES: dict[str, ProviderFactory] = {
     "tdx": TdxBikeProvider,
     "moovo_web": MoovoWebsiteProvider,
+    "fake": FakeBikeProvider,
 }
 _provider: BikeProvider | None = None
 _DEFAULT_PROVIDER_ORDER = ("tdx", "moovo_web")

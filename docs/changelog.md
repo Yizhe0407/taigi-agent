@@ -16,7 +16,7 @@
 | 路線規劃 | 在地圖選目的地，由 OTP 計算路線並畫在地圖上；可顯示公共自行車站與可借車數 |
 | 後台 `/admin` | 不重啟即可切換站牌與方向 |
 | 方向過濾 | 自動隱藏在本站結束的方向；循環路線不過濾 |
-| 公車資料 | 只用 TDX；共用限速器、3 秒等待上限、靜態站序索引；用舊快取時分鐘數依時間倒數（見 [TDX](tdx-tiers.md)） |
+| 公車資料 | 正式環境只用 TDX；共用限速器、3 秒等待上限、靜態站序索引；用舊快取時分鐘數依時間倒數（見 [TDX](tdx-tiers.md)）。本機測試可切換成假資料，不消耗 TDX 額度（見 [本地開發](deployment/local-development.md#常用設定)） |
 | 正式部署 | systemd + Nginx，失敗自動回到上一版，可指定版本回滾（見 [正式部署](deployment/production.md)） |
 | 觀測 | OpenTelemetry → SigNoz（見 [觀測](observability.md)） |
 
