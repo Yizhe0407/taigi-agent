@@ -1,4 +1,5 @@
 import { API_NETWORK_MESSAGES } from "@/lib/api-messages"
+import type { StageDisplay } from "@/features/departures/composables/useStage"
 import {
   apiBaseUrl,
   apiFetch,
@@ -344,7 +345,8 @@ export async function createChatSession(
 /**
  * Send a user message and stream the reply via SSE.
  *
- * `onDelta` fires per text chunk; resolves with the full reply
+ * `onDisplay` fires with what the screen should show (before the first
+ * delta, again if a later lookup changes it); `onDelta` fires per text chunk; resolves with the full reply
  * (concatenation of all deltas). HTTP, protocol, callback, and reader cleanup
  * failures reject. The session owns active readers and every failed exact
  * cleanup action until the next stream or terminal DELETE retries it.
@@ -354,6 +356,7 @@ export async function sendChatMessageStream(
   message: string,
   onDelta: (delta: string) => void,
   signal?: AbortSignal,
+  onDisplay: (display: StageDisplay | null) => void = () => {},
 ): Promise<string> {
   const cleanupAttempt: StreamCleanupAttempt = {}
   await settleSessionStreamCleanup(sessionId, cleanupAttempt)
@@ -406,8 +409,10 @@ export async function sendChatMessageStream(
           delta?: string
           done?: boolean
           error?: string
+          display?: StageDisplay | null
         }
         if (payload.error) throw new ChatApiError(payload.error)
+        if (payload.display !== undefined) onDisplay(payload.display)
         if (payload.delta) {
           reply += payload.delta
           onDelta(payload.delta)

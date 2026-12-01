@@ -1,6 +1,10 @@
 <script setup lang="ts">
 import { LoaderCircle, WifiOff } from "@lucide/vue"
-import { computed, ref, watch } from "vue"
+import { computed, onBeforeUnmount, ref, watch } from "vue"
+import { useRouter } from "vue-router"
+
+import { usePip } from "@/composables/usePip"
+import AgentColumn from "@/features/agent-chat/components/AgentColumn.vue"
 
 import { formatTaipeiHourMinute } from "@/lib/time"
 import { useNow } from "@/lib/useNow"
@@ -12,6 +16,8 @@ import DepartureHeroCard from "./DepartureHeroCard.vue"
 import NoServiceHeroCard from "./NoServiceHeroCard.vue"
 import RouteDetailPanel from "./RouteDetailPanel.vue"
 import RouteList from "./RouteList.vue"
+import VoiceStage from "./VoiceStage.vue"
+
 const selectedRoute = ref<DepartureRouteStatus | null>(null)
 const {
   snapshot,
@@ -42,6 +48,21 @@ watch(snapshot, (fresh) => {
   const updated = fresh.routes.find((route) => route.id === selectedRoute.value?.id)
   if (updated) selectedRoute.value = updated
 })
+
+const { isOpen: voiceOpen, close: closeVoice } = usePip()
+const router = useRouter()
+
+// 小芸 lives in this page's left column, so she cannot follow to the planner.
+async function planRoute(): Promise<void> {
+  closeVoice()
+  await router.push("/plan")
+}
+
+watch(voiceOpen, () => {
+  selectedRoute.value = null
+})
+
+onBeforeUnmount(closeVoice)
 
 const lastUpdatedText = computed(() => {
   const t = snapshot.value?.updatedAt
@@ -91,8 +112,13 @@ const lastUpdatedText = computed(() => {
     </div>
 
     <div v-else class="flex-1 grid grid-cols-[minmax(0,1.1fr)_minmax(340px,1fr)] gap-5 min-h-0 max-[920px]:grid-cols-[minmax(0,1fr)] max-[920px]:auto-rows-auto max-[920px]:overflow-visible">
-      <NoServiceHeroCard v-if="isAllClosed" />
-      <DepartureHeroCard v-else :next-best="nextBest" />
+      <div class="relative min-h-0 max-[920px]:min-h-[560px]">
+        <div class="hero-slot h-full flex flex-col" :class="{ 'is-hidden': voiceOpen }" :inert="voiceOpen">
+          <NoServiceHeroCard v-if="isAllClosed" class="flex-1" />
+          <DepartureHeroCard v-else :next-best="nextBest" class="flex-1" />
+        </div>
+        <AgentColumn :open="voiceOpen" @close="closeVoice" @plan="planRoute" />
+      </div>
 
       <div class="bg-white border-2 border-kiosk-line rounded-[32px] pt-5 px-5 pb-4 flex flex-col min-h-0 max-[920px]:min-h-[560px]">
         <RouteDetailPanel
@@ -100,6 +126,16 @@ const lastUpdatedText = computed(() => {
           :route="selectedRoute"
           :route-colors="routeColorAssignments"
           @back="selectedRoute = null"
+        />
+        <VoiceStage
+          v-else-if="voiceOpen"
+          :routes="routes"
+          :next-best="nextBest"
+          :is-loading="isLoading"
+          :route-colors="routeColorAssignments"
+          :data-updated-at="dataUpdatedAt"
+          :refresh-interval-ms="refreshIntervalMs"
+          @select="selectedRoute = $event"
         />
         <RouteList
           v-else
@@ -114,3 +150,18 @@ const lastUpdatedText = computed(() => {
     </div>
   </div>
 </template>
+
+<style scoped>
+.hero-slot {
+  transition: opacity 300ms ease-out, transform 300ms ease-out;
+}
+.hero-slot.is-hidden {
+  opacity: 0;
+  transform: scale(0.96);
+}
+@media (prefers-reduced-motion: reduce) {
+  .hero-slot {
+    transition: none;
+  }
+}
+</style>

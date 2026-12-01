@@ -125,11 +125,11 @@ async function installHarness(options: HarnessOptions = {}) {
   }))
   vi.doMock("@/lib/report-client-event", () => ({ reportClientEvent }))
 
-  const { default: PipAgentOverlay } = await import(
-    "@/features/agent-chat/components/PipAgentOverlay.vue"
+  const { default: AgentColumn } = await import(
+    "@/features/agent-chat/components/AgentColumn.vue"
   )
   return {
-    PipAgentOverlay,
+    AgentColumn,
     conversation,
     ensureSession,
     endSession,
@@ -151,12 +151,12 @@ afterEach(() => {
   vi.resetModules()
 })
 
-describe("PipAgentOverlay lifecycle", () => {
+describe("AgentColumn lifecycle", () => {
   it("forwards an open/connect failure to Vue error handling", async () => {
     const connectFailure = new Error("voice connect failed")
     const harness = await installHarness({ connectFailure })
     const handledErrors: unknown[] = []
-    const wrapper = shallowMount(harness.PipAgentOverlay, {
+    const wrapper = shallowMount(harness.AgentColumn, {
       props: { open: false },
       global: {
         config: {
@@ -189,7 +189,7 @@ describe("PipAgentOverlay lifecycle", () => {
       disconnectSyncFailure: disconnectFailure,
     })
     const handledErrors: unknown[] = []
-    const wrapper = shallowMount(harness.PipAgentOverlay, {
+    const wrapper = shallowMount(harness.AgentColumn, {
       props: { open: true },
       global: {
         config: {
@@ -216,7 +216,7 @@ describe("PipAgentOverlay lifecycle", () => {
       reportFailure: reportingFailure,
     })
     const handledErrors: unknown[] = []
-    const wrapper = shallowMount(harness.PipAgentOverlay, {
+    const wrapper = shallowMount(harness.AgentColumn, {
       props: { open: true },
       global: {
         config: {
@@ -250,7 +250,7 @@ describe("PipAgentOverlay lifecycle", () => {
       endSessionFailure,
     })
     const handledErrors: unknown[] = []
-    const wrapper = shallowMount(harness.PipAgentOverlay, {
+    const wrapper = shallowMount(harness.AgentColumn, {
       props: { open: true },
       global: {
         config: {

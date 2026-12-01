@@ -96,6 +96,22 @@ describe("chat stream reader ownership", () => {
     expect(releaseLock).toHaveBeenCalledOnce()
   })
 
+  it("hands the screen display to its callback, including a null that clears it", async () => {
+    const display = { kind: "arrivals", cards: [{ route: "201", goBack: 0, destination: null }], routes: [], append: false, rescued: null }
+    const read = vi.fn()
+      .mockResolvedValueOnce({
+        done: false,
+        value: new TextEncoder().encode(`data: {"display":${JSON.stringify(display)}}\n\ndata: {"delta":"201 到了"}\n\ndata: {"display":null}\n\n`),
+      })
+      .mockResolvedValueOnce({ done: true, value: undefined })
+    vi.mocked(apiFetch).mockResolvedValue(responseWithReader({ read, cancel: vi.fn(async () => {}), releaseLock: vi.fn() }))
+    const onDisplay = vi.fn()
+
+    await expect(sendChatMessageStream("session", "question", vi.fn(), undefined, onDisplay)).resolves.toBe("201 到了")
+
+    expect(onDisplay.mock.calls).toEqual([[display], [null]])
+  })
+
   it("cancels and releases the reader after early protocol completion", async () => {
     const read = vi.fn().mockResolvedValueOnce({
       done: false,

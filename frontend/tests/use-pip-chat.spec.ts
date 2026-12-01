@@ -265,6 +265,7 @@ describe("usePipChat lifecycle ownership", () => {
       "only once",
       expect.any(Function),
       expect.any(AbortSignal),
+      expect.any(Function),
     )
     expect(chat!.messages.value.filter(message => message.role === "user")).toHaveLength(1)
 

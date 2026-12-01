@@ -1,5 +1,6 @@
 import { readonly, ref } from "vue"
 
+import type { StageDisplay } from "@/features/departures/composables/useStage"
 import { apiBaseUrl, readJsonResponse } from "@/lib/api"
 import {
   createAsyncReleaseOwner,
@@ -40,6 +41,7 @@ export type WebRTCCallbacks = {
   onUserSpeaking?: () => void
   onUserSilent?: () => void
   onEndConversation?: () => void
+  onDisplay?: (display: StageDisplay | null) => void
 }
 
 const ICE_GATHERING_TIMEOUT_MS = 10_000
@@ -48,6 +50,7 @@ type DataChannelMessage = {
   type: string
   text?: string
   durationMs?: number
+  display?: StageDisplay | null
 }
 
 type CleanupAction = AsyncReleaseAction
@@ -1404,6 +1407,7 @@ export function useWebRTC(callbacks: WebRTCCallbacks) {
         case "user_speaking": callbacks.onUserSpeaking?.(); break
         case "user_silent": callbacks.onUserSilent?.(); break
         case "end_conversation": callbacks.onEndConversation?.(); break
+        case "display": callbacks.onDisplay?.(message.display ?? null); break
       }
     } catch (error) {
       reportClientEvent("webrtc_callback_error", `${message.type}: ${errorMessage(error)}`)

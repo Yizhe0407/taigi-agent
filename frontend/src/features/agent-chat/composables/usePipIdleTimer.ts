@@ -19,7 +19,7 @@ import {
 // voice event or touch (see markActivity) cancels and returns to the prior
 // state. Replaces the old blind 60s auto-close.
 const IDLE_WARN_AFTER_MS = 45_000
-const IDLE_WARN_COUNTDOWN_S = 15
+export const IDLE_WARN_COUNTDOWN_S = 15
 
 function throwFailures(failures: unknown[], message: string): void {
   if (failures.length === 1) throw failures[0]

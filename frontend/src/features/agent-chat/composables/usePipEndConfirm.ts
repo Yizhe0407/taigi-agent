@@ -19,7 +19,7 @@ import { createOwnedInterval, type TimerLease } from "@/lib/timer-owner"
 //     the card never covers or cuts off the farewell audio; the
 //     thinking-fuse / TTS-watchdog fallbacks resolve it if audio dies.
 //   - late (already back to `listening`): show immediately.
-const END_CONFIRM_COUNTDOWN_S = 10
+export const END_CONFIRM_COUNTDOWN_S = 10
 
 function throwFailures(failures: unknown[], message: string): void {
   if (failures.length === 1) throw failures[0]

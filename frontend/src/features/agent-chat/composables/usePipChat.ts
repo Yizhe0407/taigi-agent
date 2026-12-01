@@ -1,5 +1,6 @@
 import { ref, type Ref } from "vue"
 
+import type { StageDisplay } from "@/features/departures/composables/useStage"
 import { UI_FALLBACK_MESSAGES } from "@/lib/api-messages"
 import { observeAsynchronousScopeTeardown } from "@/lib/component-lifecycle"
 import { reportClientEvent } from "@/lib/report-client-event"
@@ -101,6 +102,7 @@ type SendOwnership = {
 export function usePipChat(
   suppressTts: Readonly<Ref<boolean>> = ref(false),
   onActivity: () => void = () => {},
+  onDisplay: (display: StageDisplay | null) => void = () => {},
 ) {
   const { messages, writer: messageWriter } = usePipMessageStore()
   const userInput = ref("")
@@ -615,6 +617,9 @@ export function usePipChat(
           }
         },
         controller.signal,
+        (display) => {
+          if (ownsSend(turn)) onDisplay(display)
+        },
       )
       if (!ownsSend(turn)) return
       if (!messageWriter.has(replyId)) {

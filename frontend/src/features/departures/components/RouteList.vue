@@ -18,12 +18,31 @@ const props = defineProps<{
   routeColors: Record<string, RouteColorToken>
   dataUpdatedAt?: number
   refreshIntervalMs?: number
+  /** Routes 小芸 just talked about; the rest fade. */
+  highlight?: readonly string[]
+  /** Rows slide back in one by one (returning from bus cards). */
+  stagger?: boolean
 }>()
 
 defineEmits<{ select: [route: DepartureRouteStatus] }>()
 
 function bgClass(routeCode: string): string {
   return props.routeColors[routeCode]?.bgClass ?? "bg-kiosk-muted"
+}
+
+function rowClass(routeCode: string): string[] {
+  const classes = []
+  if (props.stagger) classes.push("route-row-in")
+  if (props.highlight) {
+    classes.push(props.highlight.includes(routeCode) ? "ring-4 ring-inset ring-kiosk-accent" : "opacity-40")
+  }
+  return classes
+}
+
+function rowStyle(index: number): Record<string, string> {
+  // Highlights light up one after another; the entry slide is quicker.
+  const delay = props.highlight ? index * 120 : index * 40
+  return { transitionDelay: `${delay}ms`, animationDelay: `${index * 40}ms` }
 }
 </script>
 
@@ -41,9 +60,11 @@ function bgClass(routeCode: string): string {
   </div>
   <div class="flex flex-col gap-2 overflow-y-auto flex-1 min-h-0">
     <button
-      v-for="route in routes"
+      v-for="(route, index) in routes"
       :key="route.id"
-      class="grid shrink-0 grid-cols-[76px_minmax(0,1fr)_minmax(10rem,max-content)_24px] items-center content-center gap-3.5 px-3.5 py-3 rounded-[20px] min-h-[72px] cursor-pointer text-left font-[inherit] text-kiosk-ink w-full border-0 bg-kiosk-accent-soft max-[1180px]:grid-cols-[68px_minmax(0,1fr)_22px] max-[1180px]:gap-y-1.5 max-[1180px]:min-h-[88px] max-[420px]:grid-cols-[58px_minmax(0,1fr)_18px] max-[420px]:gap-x-2.5 max-[420px]:p-3 max-[340px]:grid-cols-[52px_minmax(0,1fr)]"
+      :style="rowStyle(index)"
+      :class="rowClass(route.route)"
+      class="transition-[opacity,box-shadow,background-color] duration-300 grid shrink-0 grid-cols-[76px_minmax(0,1fr)_minmax(10rem,max-content)_24px] items-center content-center gap-3.5 px-3.5 py-3 rounded-[20px] min-h-[72px] cursor-pointer text-left font-[inherit] text-kiosk-ink w-full border-0 bg-kiosk-accent-soft max-[1180px]:grid-cols-[68px_minmax(0,1fr)_22px] max-[1180px]:gap-y-1.5 max-[1180px]:min-h-[88px] max-[420px]:grid-cols-[58px_minmax(0,1fr)_18px] max-[420px]:gap-x-2.5 max-[420px]:p-3 max-[340px]:grid-cols-[52px_minmax(0,1fr)]"
       @click="$emit('select', route)"
     >
       <div
@@ -78,3 +99,20 @@ function bgClass(routeCode: string): string {
     </div>
   </div>
 </template>
+
+<style scoped>
+.route-row-in {
+  animation: route-row-in 350ms ease-out both;
+}
+@keyframes route-row-in {
+  from {
+    opacity: 0;
+    transform: translateX(-40px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .route-row-in {
+    animation: none;
+  }
+}
+</style>

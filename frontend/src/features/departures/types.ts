@@ -51,10 +51,18 @@ export type RouteStopDetail = {
   scheduledTime: string | null
 }
 
+export type RouteBus = {
+  seq: number
+  /** Pulling in to (or standing at) `seq`; false once it has left for the next stop. */
+  arriving: boolean
+}
+
 export type RouteDirectionDetail = {
   goBack: number
   label: string
   stops: RouteStopDetail[]
+  /** null: positions unavailable right now; []: no bus running. */
+  buses: RouteBus[] | null
 }
 
 export type DepartureRouteDetail = {

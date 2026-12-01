@@ -7,7 +7,6 @@ import type { PipChatMessage } from "../types"
 const props = defineProps<{
   messages: readonly Readonly<PipChatMessage>[]
   isSending: boolean
-  heightPx: number
 }>()
 
 const userInput = defineModel<string>("userInput", { required: true })
@@ -44,8 +43,7 @@ onMounted(() => {
 
 <template>
   <div
-    class="w-[340px] bg-white border-2 border-kiosk-ink rounded-[20px] shadow-[0_24px_48px_rgba(0,0,0,0.18)] flex flex-col overflow-hidden shrink-0"
-    :style="{ height: `${heightPx}px` }"
+    class="w-full h-full bg-white border-2 border-kiosk-ink rounded-[24px] shadow-[0_24px_48px_rgba(0,0,0,0.18)] flex flex-col overflow-hidden"
   >
     <div class="py-3.5 px-4 border-b-2 border-kiosk-line flex justify-between items-center shrink-0">
       <div class="text-base font-bold text-kiosk-ink">對話紀錄</div>

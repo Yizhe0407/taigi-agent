@@ -10,17 +10,15 @@ import { usePipVoiceReveal } from "@/features/agent-chat/composables/usePipVoice
 import { useWebRTC } from "@/features/agent-chat/composables/useWebRTC"
 import { reportClientEvent } from "@/lib/report-client-event"
 
+import { useStage } from "@/features/departures/composables/useStage"
+
 import PipChatPanel from "./PipChatPanel.vue"
 import PipFrame from "./PipFrame.vue"
-import { PIP_SIZES, type PipCorner, type PipSize } from "../types"
 
 const props = defineProps<{ open: boolean }>()
-const emit = defineEmits<{ close: [] }>()
+const emit = defineEmits<{ close: []; plan: [] }>()
 
-const corner = ref<PipCorner>("br")
-const size = ref<PipSize>("lg")
-const moveMode = ref(false)
-const settingsMode = ref(false)
+const stage = useStage()
 
 const suppressTts = ref(false)
 
@@ -79,7 +77,7 @@ const {
   sendMessage,
   handleKeydown,
   endSession,
-} = usePipChat(suppressTts, markActivity)
+} = usePipChat(suppressTts, markActivity, stage.showNow)
 
 const lastUserText = ref("")
 
@@ -142,6 +140,7 @@ const {
       // can write here anymore.
       lastUserText.value = text
       clearDisplayedText()
+      stage.beginTurn()
       conversation.onTranscript()
       markActivity()
       startThinkingFuse()
@@ -159,6 +158,7 @@ const {
       // agent_cancelled (barge-in): only the active turn may consume it. Closing
       // the turn first prevents any re-entrant/late event from reviving it.
       if (!cancelVoiceReply()) return
+      stage.cancel()
       clearThinkingFuse()
       lastUserText.value = ""
       conversation.onAgentCancelled()
@@ -173,6 +173,7 @@ const {
       // never fires (or fires >30s after the transcript) gets its playback cut
       // by the fuse forcing back to listening mid-speech.
       if (!revealSegment(text, durationMs)) return
+      stage.speak()
       clearThinkingFuse()
       conversation.onSubtitle()
       markActivity()
@@ -206,6 +207,7 @@ const {
       markActivity()
     },
     onEndConversation: onEndConversationEvent,
+    onDisplay: stage.receive,
   },
 )
 
@@ -278,8 +280,7 @@ async function collectOverlayTeardownFailures(): Promise<unknown[]> {
 function resetClosedOverlayState(): unknown[] {
   const failures: unknown[] = []
   const actions = [
-    () => { moveMode.value = false },
-    () => { settingsMode.value = false },
+    stage.reset,
     () => { lastUserText.value = "" },
     resetVoiceReply,
     clearThinkingFuse,
@@ -374,99 +375,78 @@ watch(
     }
   },
 )
-
-const frameSize = computed(() => PIP_SIZES[size.value])
-
-function selectCorner(next: PipCorner) {
-  corner.value = next
-  moveMode.value = false
-}
-
-function enterMoveFromSettings() {
-  settingsMode.value = false
-  moveMode.value = true
-}
-
-function openChatFromSettings() {
-  settingsMode.value = false
-  showChat.value = true
-}
-
-// Class-based positioning — Tailwind utilities derived from corner. Avoids inline-style reactivity issues with Transition.
-const posClass = computed(() => {
-  switch (corner.value) {
-    case "tl": return "top-5 left-5"
-    case "tr": return "top-5 right-5"
-    case "bl": return "bottom-5 left-5"
-    case "br": return "bottom-5 right-5"
-  }
-})
-const dirClass = computed(() =>
-  corner.value.endsWith("r") ? "flex-row-reverse" : "flex-row",
-)
 </script>
 
 <template>
-  <Transition
-    enter-active-class="transition-[opacity,transform] duration-200"
-    enter-from-class="opacity-0 scale-95"
-    leave-active-class="transition-[opacity,transform] duration-200"
-    leave-to-class="opacity-0 scale-95"
-  >
+  <!-- Reveals from the 讓小芸幫您 button at the bottom-left of the hero card. -->
+  <Transition name="agent-reveal">
     <div
       v-if="open"
-      class="fixed z-[9999] flex gap-3 items-end max-w-[calc(100vw-40px)]"
-      :class="[posClass, dirClass]"
+      class="absolute inset-0 z-[5]"
       @pointerdown.capture="markActivity"
     >
-      <Transition
-        enter-active-class="transition-[opacity,transform] duration-[180ms]"
-        enter-from-class="opacity-0 translate-x-2"
-        leave-active-class="transition-[opacity,transform] duration-[180ms]"
-        leave-to-class="opacity-0 translate-x-2"
-      >
-        <PipChatPanel
-          v-if="showChat"
-          v-model:user-input="userInput"
-          :messages="messages"
-          :is-sending="isSending"
-          :height-px="frameSize.h"
-          @close="showChat = false"
-          @send="sendMessage"
-          @keydown="handleKeydown"
-        />
-      </Transition>
-
       <PipFrame
-        :width="frameSize.w"
-        :height="frameSize.h"
-        :size="size"
         :last-agent-text="displayedAgentText"
         :is-sending="isSending"
-        :show-chat="showChat"
         :conversation-state="conversation.state.value"
         :tts-state="ttsState"
         :mouth-amplitude="activeMouthAmplitude"
         :last-user-text="lastUserText"
-        :move-mode="moveMode"
-        :settings-mode="settingsMode"
-        :corner="corner"
         :show-end-confirm="showEndConfirm"
         :end-confirm-seconds-left="endConfirmSecondsLeft"
         :show-idle-warning="showIdleWarning"
         :idle-warn-seconds-left="idleWarnSecondsLeft"
         @close="emit('close')"
-        @toggle-settings="settingsMode = !settingsMode"
-        @cancel-settings="settingsMode = false"
-        @set-size="size = $event"
-        @enter-move="enterMoveFromSettings"
-        @open-chat="openChatFromSettings"
-        @select-corner="selectCorner"
-        @cancel-move="moveMode = false"
+        @plan="emit('plan')"
+        @open-chat="showChat = true"
         @confirm-end="confirmEndNow"
         @continue-conversation="continueConversation"
         @dismiss-idle-warning="resetIdleTimer"
       />
+      <Transition name="agent-chat">
+        <div v-if="showChat" class="absolute inset-x-4 bottom-4 top-20 z-[6]">
+          <PipChatPanel
+            v-model:user-input="userInput"
+            :messages="messages"
+            :is-sending="isSending"
+            @close="showChat = false"
+            @send="sendMessage"
+            @keydown="handleKeydown"
+          />
+        </div>
+      </Transition>
     </div>
   </Transition>
 </template>
+
+<style scoped>
+.agent-reveal-enter-active,
+.agent-reveal-leave-active {
+  transition: clip-path 600ms ease-in-out;
+}
+.agent-reveal-enter-from,
+.agent-reveal-leave-to {
+  clip-path: circle(0% at 12% 93%);
+}
+.agent-reveal-enter-to,
+.agent-reveal-leave-from {
+  clip-path: circle(150% at 12% 93%);
+}
+.agent-chat-enter-active,
+.agent-chat-leave-active {
+  transition: opacity 250ms ease-out, transform 250ms ease-out;
+}
+.agent-chat-enter-from,
+.agent-chat-leave-to {
+  opacity: 0;
+  transform: translateY(24px);
+}
+@media (prefers-reduced-motion: reduce) {
+  .agent-reveal-enter-active,
+  .agent-reveal-leave-active,
+  .agent-chat-enter-active,
+  .agent-chat-leave-active {
+    transition-duration: 1ms;
+  }
+}
+</style>

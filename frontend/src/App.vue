@@ -1,10 +1,5 @@
 <script setup lang="ts">
 import { RouterView } from "vue-router"
-
-import PipAgentOverlay from "@/features/agent-chat/components/PipAgentOverlay.vue"
-import { usePip } from "@/composables/usePip"
-
-const { isOpen, close } = usePip()
 </script>
 
 <template>
@@ -12,6 +7,5 @@ const { isOpen, close } = usePip()
     <RouterView v-slot="{ Component }">
       <component :is="Component" class="w-full h-full" />
     </RouterView>
-    <PipAgentOverlay :open="isOpen" @close="close" />
   </div>
 </template>
