@@ -130,7 +130,7 @@ frontend/
 ```
 
 - `App.vue`：Kiosk shell，只放 router view。
-- `features/departures/`：資料以 `EventSource`（`/api/departures/stream`）為主，斷線時自動降級為輪詢。開啟語音後，格線改成左窄右寬，左欄換成小芸（從「讓小芸幫您」按鈕展開），右欄換成 `VoiceStage`：上方是下一班資訊條，下方依 `composables/useStage.ts` 顯示列表、列表標亮或焦點路線。焦點路線（`StageFocus`）左半是答案、右半依問題畫：到站問題是本站前固定 `STAGE_SLOTS` 格的接近圖，路線問題是本站到下車站的站序，列高平分欄高；兩種畫法、畫哪台車（本站預估時間的車牌）、車輛位置描述與下車時刻（同樣以車牌比對）的規則在 `utils/stage-line.ts`；同一段對話提到的其他車排成籤，點籤切換焦點。`useStage` 先收著這一輪的 `display`，第一句字幕開播才套用；插話時焦點變淡、還沒講的丟掉；追問時新車加成籤並取得焦點。對話中不放規劃路線入口，要規劃得先結束對話，回到首頁的按鈕。
+- `features/departures/`：資料以 `EventSource`（`/api/departures/stream`）為主，斷線時自動降級為輪詢。開啟語音後，格線改成左窄右寬，左欄換成小芸（從「讓小芸幫您」按鈕展開），右欄換成 `VoiceStage`：上方是下一班資訊條，下方依 `composables/useStage.ts` 顯示列表、列表標亮或焦點路線。焦點路線（`StageFocus`）左半是答案、右半依問題畫：到站問題是本站前固定 `STAGE_SLOTS` 格的接近圖，路線問題是本站到下車站的站序，站點列平分欄高，摺起來的段落只佔一小列；兩種畫法、畫哪台車（本站預估時間的車牌）、車輛位置描述與下車時刻（同樣以車牌比對）的規則在 `utils/stage-line.ts`；同一段對話提到的其他車排成籤，點籤切換焦點。`useStage` 先收著這一輪的 `display`，第一句字幕開播才套用；插話時焦點變淡、還沒講的丟掉；追問時新車加成籤並取得焦點。對話中不放規劃路線入口，要規劃得先結束對話，回到首頁的按鈕。
 - `features/route-planner/`：destination picker、路線規劃 request、指定時間 wheel、公共自行車圖層；地圖顯示當前站牌名稱與方向。
 - `features/admin/`：token 僅保存於目前瀏覽器 `sessionStorage`。地圖搜尋選站與方向後，由後端驗證站名並套用 canonical 座標。
 - `features/agent-chat/`：小芸的對話 session 管理，整合 WebRTC 語音串流、字幕、共用對話上下文，並保留 REST fallback。`AgentColumn` 填滿首頁左欄；左上聊天圖示打開文字對話，右上結束對話，底部是字幕。Live2D 表情由 `live2d/expressionStates.ts` 依對話狀態切換。

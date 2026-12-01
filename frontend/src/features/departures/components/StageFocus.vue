@@ -12,7 +12,7 @@ import {
   splitDirectionLabel,
   statusChipClasses,
 } from "../utils/departure-status"
-import { stageLine, type StageLine } from "../utils/stage-line"
+import { stageLine, type StageLine, type StageRow } from "../utils/stage-line"
 
 const props = defineProps<{
   chip: StageChip
@@ -24,8 +24,10 @@ const props = defineProps<{
 
 defineEmits<{ select: [] }>()
 
-// Rows share the column's height, up to this tall each.
+// Stop rows share the column's height, up to this tall each; a folded
+// stretch is no stop, so it only takes a short row.
 const ROW_MAX_PX = 96
+const FOLD_PX = 48
 
 const { directions, updatedAt } = useDepartureRouteDetail(toRef(() => props.chip.route))
 
@@ -57,11 +59,36 @@ const ride = computed(() => {
     : { main: `${clock.format(updatedAt.value + r.minutes * 60_000)} 到 ${r.name}`, sub: `坐 ${r.stops} 站` }
 })
 
+const shape = computed(() => {
+  const rows = line.value?.rows ?? []
+  const stops = rows.filter((row) => row.kind === "stop").length
+  const folds = rows.length - stops
+  return {
+    stops,
+    folds,
+    template: rows.map((row) => (row.kind === "stop" ? "minmax(0, 1fr)" : `${FOLD_PX}px`)).join(" "),
+    maxHeight: `${stops * ROW_MAX_PX + folds * FOLD_PX}px`,
+  }
+})
+
+/** How far down the column a row position is; a half step lands on the edge between two rows. */
+function offset(l: StageLine, at: number): string {
+  const { stops, folds } = shape.value
+  let stopRows = 0
+  let foldRows = 0
+  const row = Math.floor(at)
+  l.rows.slice(0, row).forEach((r) => (r.kind === "stop" ? stopRows++ : foldRows++))
+  const within = at - row + 0.5
+  if (l.rows[row].kind === "stop") stopRows += within
+  else foldRows += within
+  return `calc((100% - ${folds * FOLD_PX}px) * ${stopRows / stops} + ${foldRows * FOLD_PX}px)`
+}
+
 // The same drawing as the route detail's stop timeline: a rail and rings in
-// the route's colour, this stop in the kiosk accent.
-function rail(l: StageLine, k: number): string {
-  const folded = l.rows[k].kind !== "stop" || l.rows[k + 1].kind !== "stop"
-  return folded ? `border-l-[3px] border-dotted ${props.color.borderClass}` : `w-[3px] rounded ${props.color.bgClass}`
+// the route's colour, this stop in the kiosk accent. Each row draws its own
+// half of the rail, so only a folded row is dotted.
+function rail(row: StageRow): string {
+  return row.kind === "stop" ? `w-[3px] rounded ${props.color.bgClass}` : `border-l-[3px] border-dotted ${props.color.borderClass}`
 }
 
 function node(tone: "stop" | "here" | "dest"): string {
@@ -122,8 +149,8 @@ function node(tone: "stop" | "here" | "dest"): string {
       <div
         class="relative flex-1 min-h-0 grid"
         :style="{
-          gridTemplateRows: `repeat(${line.rows.length}, minmax(0, 1fr))`,
-          maxHeight: `${line.rows.length * ROW_MAX_PX}px`,
+          gridTemplateRows: shape.template,
+          maxHeight: shape.maxHeight,
         }"
       >
         <div
@@ -132,16 +159,13 @@ function node(tone: "stop" | "here" | "dest"): string {
           class="grid grid-cols-[40px_minmax(0,1fr)] gap-3"
         >
           <div class="grid grid-rows-[1fr_auto_1fr] justify-items-center">
-            <div
-              class="h-full"
-              :class="i > 0 ? rail(line, i - 1) : row.kind === 'upstream' ? `border-l-[3px] border-dotted ${color.borderClass}` : ''"
-            />
+            <div class="h-full" :class="i > 0 || row.kind !== 'stop' ? rail(row) : ''" />
             <span v-if="row.kind === 'stop'" class="rounded-full border-[3px]" :class="node(row.tone)" />
             <span v-else />
             <div
               class="h-full"
-              :class="i < line.rows.length - 1
-                ? rail(line, i)
+              :class="i < line.rows.length - 1 || row.kind !== 'stop'
+                ? rail(row)
                 : line.onward ? 'border-l-[3px] border-dashed border-kiosk-line2' : ''"
             />
           </div>
@@ -176,7 +200,7 @@ function node(tone: "stop" | "here" | "dest"): string {
             v-if="line.bus !== null && !faded"
             class="stage-bus absolute left-5 -translate-x-1/2 -translate-y-1/2 w-9 h-9 rounded-full border-2 bg-white inline-flex items-center justify-center"
             :class="[color.borderClass, color.textClass]"
-            :style="{ top: `${((line.bus + 0.5) / line.rows.length) * 100}%` }"
+            :style="{ top: offset(line, line.bus) }"
           >
             <Bus class="size-5" :stroke-width="2.4" />
           </span>
