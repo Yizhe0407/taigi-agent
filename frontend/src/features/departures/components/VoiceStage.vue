@@ -8,6 +8,7 @@ import { useStage, type StageChip } from "../composables/useStage"
 import type { DepartureRouteStatus } from "../types"
 import { departureMinutesLabel, splitDirectionLabel } from "../utils/departure-status"
 import RouteList from "./RouteList.vue"
+import StageChipButton from "./StageChipButton.vue"
 import StageFocus from "./StageFocus.vue"
 
 const props = defineProps<{
@@ -42,12 +43,6 @@ function statusOf(chip: StageChip): DepartureRouteStatus | null {
   return props.routes.find((route) => route.route === chip.route && route.goBack === chip.goBack) ?? null
 }
 
-function chipLabel(chip: StageChip): string {
-  const status = statusOf(chip)
-  if (chip.kind === "route" || !status) return splitDirectionLabel(status?.direction ?? "").destination
-  return departureMinutesLabel(status)
-}
-
 const NO_COLOR = { bgClass: "bg-kiosk-muted", borderClass: "border-kiosk-muted", textClass: "text-kiosk-muted" }
 
 function toneOf(route: string) {
@@ -68,14 +63,14 @@ function select(chip: StageChip): void {
   <div class="w-full h-full flex flex-col min-h-0 gap-3">
     <div
       v-if="nextBest"
-      class="stage-strip shrink-0 flex items-center justify-between gap-3 px-4 py-2.5 rounded-[18px] bg-kiosk-soft border-2 border-kiosk-line"
+      class="stage-strip shrink-0 flex items-center justify-between gap-4 px-6 py-4 rounded-[20px] bg-kiosk-soft border-2 border-kiosk-line"
     >
-      <span class="flex items-baseline gap-2 min-w-0">
-        <span class="text-base font-bold text-kiosk-muted shrink-0">下一班</span>
-        <span class="text-xl font-extrabold text-kiosk-ink tabular-nums">{{ nextBest.route }}</span>
-        <span class="text-base text-kiosk-ink font-bold truncate">{{ nextHeading.prefix }}{{ nextHeading.destination }}</span>
+      <span class="flex items-baseline gap-3 min-w-0">
+        <span class="text-lg font-bold text-kiosk-muted shrink-0">下一班</span>
+        <span class="text-[28px] font-extrabold text-kiosk-ink tabular-nums">{{ nextBest.route }}</span>
+        <span class="text-xl text-kiosk-ink font-bold truncate">{{ nextHeading.prefix }}{{ nextHeading.destination }}</span>
       </span>
-      <span class="text-lg font-bold text-kiosk-accent tabular-nums shrink-0">{{ departureMinutesLabel(nextBest) }}</span>
+      <span class="text-2xl font-extrabold text-kiosk-accent tabular-nums shrink-0">{{ departureMinutesLabel(nextBest) }}</span>
     </div>
 
     <div class="relative flex-1 min-h-0 flex flex-col">
@@ -83,23 +78,19 @@ function select(chip: StageChip): void {
         <div v-if="focused && current" key="focus" class="flex-1 min-h-0 flex flex-col gap-3">
           <div class="flex justify-between items-center gap-3 pb-3 border-b-2 border-kiosk-line shrink-0">
             <div v-if="focused.chips.length > 1" class="flex flex-wrap gap-2 min-w-0">
-              <button
+              <StageChipButton
                 v-for="chip in focused.chips"
                 :key="chip.key"
-                class="h-11 pl-1.5 pr-4 rounded-full border-2 font-[inherit] cursor-pointer inline-flex items-center gap-2 transition-colors duration-200"
-                :class="chip.key === focused.focus ? 'bg-kiosk-accent-soft border-kiosk-accent' : 'bg-white border-kiosk-line'"
-                @click="focus(chip.key)"
-              >
-                <span
-                  class="w-8 h-8 rounded-full text-white text-sm font-extrabold tabular-nums inline-flex items-center justify-center"
-                  :class="colorOf(chip.route)"
-                >{{ chip.route }}</span>
-                <span class="text-base font-bold text-kiosk-ink tabular-nums">{{ chipLabel(chip) }}</span>
-              </button>
+                :chip="chip"
+                :status="statusOf(chip)"
+                :color-class="colorOf(chip.route)"
+                :active="chip.key === focused.focus"
+                @focus="focus(chip.key)"
+              />
             </div>
             <div v-else class="min-w-0 px-3 text-2xl font-bold text-kiosk-ink truncate">{{ title }}</div>
             <button
-              class="h-10 px-4 bg-kiosk-soft border-2 border-kiosk-line rounded-full text-[15px] font-bold text-kiosk-ink font-[inherit] cursor-pointer inline-flex items-center gap-2 shrink-0"
+              class="h-12 px-5 bg-kiosk-soft border-2 border-kiosk-line rounded-full text-base font-bold text-kiosk-ink font-[inherit] cursor-pointer inline-flex items-center gap-2 shrink-0"
               @click="showList"
             >
               <List class="size-5" :stroke-width="2.2" />

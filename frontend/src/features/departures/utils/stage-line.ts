@@ -120,7 +120,7 @@ export function stageLine(
       : null
 
   const terminal = stops[last].name
-  const onward = dest === last ? null : dest >= 0 ? `繼續開往 ${terminal}` : `開往 ${terminal}`
+  const onward = dest === last || here === last ? null : dest >= 0 ? `繼續開往 ${terminal}` : `開往 ${terminal}`
 
   return {
     rows,

@@ -99,7 +99,7 @@ function node(tone: "stop" | "here" | "dest"): string {
 
       <div class="flex items-center gap-3.5 min-w-0">
         <span
-          class="w-16 h-16 rounded-full text-white text-xl font-extrabold tabular-nums inline-flex items-center justify-center shrink-0"
+          class="h-16 min-w-16 px-3 rounded-full text-white text-xl font-extrabold tabular-nums inline-flex items-center justify-center shrink-0"
           :class="quiet ? 'bg-kiosk-faded' : color.bgClass"
         >{{ chip.route }}</span>
         <span class="flex items-baseline gap-1.5 min-w-0">

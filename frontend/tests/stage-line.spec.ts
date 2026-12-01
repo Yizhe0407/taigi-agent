@@ -82,6 +82,11 @@ describe("stageLine", () => {
     expect(stageLine(stops, [], null, true, 10)!.ride).toBeNull()
   })
 
+  it("has nowhere onward when this stop is the terminal", () => {
+    const ending = stops.slice(0, 4)
+    expect(stageLine(ending, [], null, true, 10)!.onward).toBeNull()
+  })
+
   it("never draws the terminal as a stop when no destination was asked", () => {
     const line = stageLine(stops, [], null, true, 10)!
     expect(text(line.rows)).toEqual(["斗六火車站:here", "大學路", "後站", "雲科大"])
