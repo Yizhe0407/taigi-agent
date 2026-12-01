@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue"
-import { LogOut, MessageSquareText, Route } from "@lucide/vue"
+import { LogOut, MessageSquareText } from "@lucide/vue"
 
 import type { TtsState } from "../composables/useTts"
 import { mapConversationStateToExpression } from "../live2d/expressionStates"
@@ -36,7 +36,6 @@ watch(
 
 const emit = defineEmits<{
   close: []
-  plan: []
   "open-chat": []
   "confirm-end": []
   "continue-conversation": []
@@ -127,9 +126,8 @@ const statusChipText = computed(() => {
 
       <div
         v-else
-        class="absolute bottom-5 left-5 right-5 z-[2] flex flex-col gap-3"
+        class="absolute bottom-5 left-5 right-5 z-[2] flex flex-col items-center gap-1.5 pointer-events-none"
       >
-        <div class="min-w-0 flex flex-col items-center gap-1.5 pointer-events-none">
           <!-- Status chip: connecting / userSpeaking / processing / error.
                Active phases carry a small motion cue (bars / dots) so the chip
                feels alive without competing with the Live2D avatar. -->
@@ -172,15 +170,6 @@ const statusChipText = computed(() => {
           >
             <div class="text-kiosk-ink/70 text-xl font-bold leading-[1.5] text-center">「{{ lastUserText }}」</div>
           </div>
-        </div>
-        <button
-          class="self-end h-12 px-4 bg-white/95 text-kiosk-ink border-0 rounded-[16px] cursor-pointer inline-flex items-center gap-1.5 text-base font-bold shadow-[0_8px_24px_rgba(0,0,0,0.15)]"
-          aria-label="規劃路線"
-          @click="emit('plan')"
-        >
-          <Route class="size-5 text-kiosk-accent" :stroke-width="2.2" />
-          規劃路線
-        </button>
       </div>
     </Transition>
   </div>

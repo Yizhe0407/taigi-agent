@@ -16,7 +16,7 @@ import PipChatPanel from "./PipChatPanel.vue"
 import PipFrame from "./PipFrame.vue"
 
 const props = defineProps<{ open: boolean }>()
-const emit = defineEmits<{ close: []; plan: [] }>()
+const emit = defineEmits<{ close: [] }>()
 
 const stage = useStage()
 
@@ -397,7 +397,6 @@ watch(
         :show-idle-warning="showIdleWarning"
         :idle-warn-seconds-left="idleWarnSecondsLeft"
         @close="emit('close')"
-        @plan="emit('plan')"
         @open-chat="showChat = true"
         @confirm-end="confirmEndNow"
         @continue-conversation="continueConversation"

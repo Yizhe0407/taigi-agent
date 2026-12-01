@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { LoaderCircle, WifiOff } from "@lucide/vue"
 import { computed, onBeforeUnmount, ref, watch } from "vue"
-import { useRouter } from "vue-router"
 
 import { usePip } from "@/composables/usePip"
 import AgentColumn from "@/features/agent-chat/components/AgentColumn.vue"
@@ -50,14 +49,6 @@ watch(snapshot, (fresh) => {
 })
 
 const { isOpen: voiceOpen, close: closeVoice } = usePip()
-const router = useRouter()
-
-// 小芸 lives in this page's left column, so she cannot follow to the planner.
-async function planRoute(): Promise<void> {
-  closeVoice()
-  await router.push("/plan")
-}
-
 watch(voiceOpen, () => {
   selectedRoute.value = null
 })
@@ -121,7 +112,7 @@ const lastUpdatedText = computed(() => {
           <NoServiceHeroCard v-if="isAllClosed" class="flex-1" />
           <DepartureHeroCard v-else :next-best="nextBest" class="flex-1" />
         </div>
-        <AgentColumn :open="voiceOpen" @close="closeVoice" @plan="planRoute" />
+        <AgentColumn :open="voiceOpen" @close="closeVoice" />
       </div>
 
       <div class="bg-white border-2 border-kiosk-line rounded-[32px] pt-5 px-5 pb-4 flex flex-col min-h-0 max-[920px]:min-h-[560px]">
