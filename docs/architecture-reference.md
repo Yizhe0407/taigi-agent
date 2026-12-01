@@ -139,7 +139,7 @@ frontend/
 
 ## 已知技術債
 
-- TDX 是唯一公車資料來源：沒有 `scheduled_time`（未發車的預計發車時刻），畫面上「尚未發車」不會附時刻；TDX 掛掉超過舊資料寬限（約 5 分鐘）就只能回「查詢失敗」。
+- TDX 是唯一公車資料來源：到站預估（N1）在未發車時沒有時間，雲林的 `ScheduledTime`、`NextBusTime` 也都是空的，所以 `providers/tdx_bus.py` 另抓 `DailyTimeTable`（當天班表，City 整縣一次、InterCity 依子路線），把本站下一班的預定到站時間填進未發車那筆的 `scheduled_time`；班表沒有的路線仍只顯示「未發車」。TDX 掛掉超過舊資料寬限（約 5 分鐘）就只能回「查詢失敗」。
 - Chat session 持久化在 `.agent_state/sessions.db`，綁單機檔案；scale out 需改外部 KV / Redis。
 - API rate limit 與 TDX 限速器都是單一程序內的；多 worker 或多機部署要在 gateway 另設全域限流。
 - Backend runtime 採 async 單一路徑；HTTP-facing providers、services、AgentSession tool dispatch 與 LLM client 都是 async。GTFS 更新腳本可用同步 requests，不屬於線上 API 路徑。

@@ -1100,3 +1100,123 @@ def test_fetch_bus_positions_intercity_endpoint_and_short_cache(monkeypatch):
     now[0] += 6
     asyncio.run(provider.fetch_bus_positions("7120"))
     assert len(calls) == 2
+
+
+def _timetable_row(route: str, direction: int, trips: dict[int, list[str]]) -> dict:
+    """One DailyTimeTable sub-route: `trips` maps stop sequence → that stop's times, one per trip."""
+    n = len(next(iter(trips.values())))
+
+    def trip(i: int) -> dict:
+        stop_times = [{"StopSequence": seq, "ArrivalTime": times[i], "DepartureTime": times[i]} for seq, times in trips.items()]
+        return {"TripID": str(i), "StopTimes": stop_times}
+
+    return {"SubRouteName": {"Zh_tw": route}, "Direction": direction, "Timetables": [trip(i) for i in range(n)]}
+
+
+class _TimetableClient:
+    """ETA endpoints answer `eta`; DailyTimeTable endpoints answer `timetable` (or 500)."""
+
+    def __init__(self, eta: list[dict], timetable: list[dict], *, timetable_fails: bool = False) -> None:
+        self.eta = eta
+        self.timetable = timetable
+        self.timetable_fails = timetable_fails
+        self.timetable_urls: list[str] = []
+
+    async def post(self, url, **kwargs):
+        return _FakeResp(_TOKEN)
+
+    async def get(self, url, **kwargs):
+        if "DailyTimeTable" in url:
+            self.timetable_urls.append(url)
+            return _FakeResp([], status_code=500) if self.timetable_fails else _FakeResp(self.timetable)
+        return _FakeResp(self.eta)
+
+
+_NOT_DEPARTED = {"SubRouteName": {"Zh_tw": "Y01"}, "Direction": 0, "StopSequence": 2, "StopStatus": 1, "EstimateTime": None}
+
+
+def test_not_departed_row_gets_the_next_scheduled_arrival_at_its_stop(monkeypatch):
+    client = _TimetableClient([_NOT_DEPARTED], [_timetable_row("Y01", 0, {1: ["07:00", "09:00", "10:00"], 2: ["07:04", "09:04", "10:04"]})])
+    provider = _clocked_provider(monkeypatch, client, [0.0])  # 08:00 Taipei
+
+    [row] = asyncio.run(provider.fetch_eta_at_stop("雲中街"))
+
+    assert row.scheduled_time == "09:04"
+    assert _classify_stop(row, _T0).minutes == 64
+
+
+def test_timetable_is_fetched_once_per_day_and_shared_by_all_rows(monkeypatch):
+    other = {**_NOT_DEPARTED, "Direction": 1}
+    client = _TimetableClient(
+        [_NOT_DEPARTED, other],
+        [_timetable_row("Y01", 0, {2: ["09:04"]}), _timetable_row("Y01", 1, {2: ["11:00"]})],
+    )
+    now = [0.0]
+    provider = _clocked_provider(monkeypatch, client, now)
+
+    rows = asyncio.run(provider.fetch_eta_at_stop("雲中街"))
+    now[0] += 120  # past the ETA cache, still inside the timetable's
+    asyncio.run(provider.fetch_eta_at_stop("雲中街"))
+
+    assert [r.scheduled_time for r in rows] == ["09:04", "11:00"]
+    assert len(client.timetable_urls) == 1
+
+
+def test_departed_buses_keep_only_their_live_estimate(monkeypatch):
+    live = {"SubRouteName": {"Zh_tw": "Y01"}, "Direction": 0, "StopSequence": 2, "StopStatus": 0, "EstimateTime": 300}
+    client = _TimetableClient([live], [_timetable_row("Y01", 0, {2: ["09:04"]})])
+    provider = _clocked_provider(monkeypatch, client, [0.0])
+
+    [row] = asyncio.run(provider.fetch_eta_at_stop("雲中街"))
+
+    assert row.scheduled_time is None
+    assert client.timetable_urls == []
+
+
+def test_no_timetable_or_no_later_trip_leaves_not_departed_unchanged(monkeypatch):
+    client = _TimetableClient([_NOT_DEPARTED], [_timetable_row("Y01", 0, {2: ["06:04", "07:04"]})])  # all before 08:00
+    provider = _clocked_provider(monkeypatch, client, [0.0])
+
+    [row] = asyncio.run(provider.fetch_eta_at_stop("雲中街"))
+
+    assert row.status is StopStatus.NOT_DEPARTED
+    assert row.scheduled_time is None
+
+
+def test_timetable_outage_does_not_fail_the_eta(monkeypatch):
+    client = _TimetableClient([_NOT_DEPARTED], [], timetable_fails=True)
+    provider = _clocked_provider(monkeypatch, client, [0.0])
+
+    [row] = asyncio.run(provider.fetch_eta_at_stop("雲中街"))
+
+    assert row.status is StopStatus.NOT_DEPARTED
+    assert row.scheduled_time is None
+
+
+def test_intercity_timetable_is_filtered_to_its_sub_route(monkeypatch):
+    seen: list[dict] = []
+    eta = [{"SubRouteName": {"Zh_tw": "7123A"}, "Direction": 0, "StopSequence": 2, "StopStatus": 1, "EstimateTime": None}]
+
+    class Client(_TimetableClient):
+        async def get(self, url, **kwargs):
+            if "DailyTimeTable/InterCity" in url:
+                seen.append(kwargs["params"])
+            return await super().get(url, **kwargs)
+
+    client = Client(eta, [_timetable_row("7123A", 0, {2: ["18:32"]})])
+    provider = _clocked_provider(monkeypatch, client, [0.0])
+
+    [row] = asyncio.run(provider.fetch_eta_at_stop("台電大樓"))
+
+    assert row.scheduled_time == "18:32"
+    assert seen[0]["$filter"] == "SubRouteName/Zh_tw eq '7123A'"
+
+
+def test_route_estimate_not_departed_rows_get_scheduled_times(monkeypatch):
+    eta = [{"SubRouteName": {"Zh_tw": "Y01"}, "StopName": {"Zh_tw": "雲中街"}, "Direction": 0, "StopSequence": 2, "StopStatus": 1}]
+    client = _TimetableClient(eta, [_timetable_row("Y01", 0, {2: ["09:04"]})])
+    provider = _clocked_provider(monkeypatch, client, [0.0])
+
+    [row] = asyncio.run(provider.fetch_route_estimate("Y01"))
+
+    assert row.scheduled_time == "09:04"

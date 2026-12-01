@@ -47,8 +47,9 @@ import re
 import time
 from collections import OrderedDict
 from collections.abc import Callable
-from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from dataclasses import dataclass, replace
+from datetime import UTC, date, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import httpx
 
@@ -91,6 +92,13 @@ _MAX_STALE_SECONDS = 300.0  # upstream-down grace period; beyond this, stop serv
 # background work queues as long as it takes, and interactive callers are
 # bounded by their `upstream_deadline` budget instead.
 _REQUEST_TIMEOUT_SECONDS = 10.0
+
+# The day's timetable is fixed; refetching every few hours only picks up operator edits.
+_TIMETABLE_TTL = 6 * 3600.0
+_TAIPEI = ZoneInfo("Asia/Taipei")
+
+# (sub_route_name, direction, stop_sequence) → that day's scheduled "HH:MM" arrivals, ascending
+_Timetable = dict[tuple[str, int, int], tuple[str, ...]]
 
 _INTERCITY_RE = re.compile(r"^7\d{3}")
 
@@ -196,6 +204,14 @@ class TdxBusProvider(BusProvider):
             clock=clock,
             cache_name="TDX bus positions",
             record_hit=lambda hit: get_telemetry().record_cache_lookup(cache="tdx.bus_positions", hit=hit),
+        )
+        # (scope, taipei date) → (fetched_at, timetable); scope is "city" or an intercity sub-route name
+        self._timetable_cache: dict[tuple[str, date], tuple[float, _Timetable]] = {}
+        self._timetable_ttl_cache: TtlCache[tuple[str, date], _Timetable] = TtlCache(
+            self._timetable_cache,
+            clock=clock,
+            cache_name="TDX daily timetable",
+            record_hit=lambda hit: get_telemetry().record_cache_lookup(cache="tdx.timetable", hit=hit),
         )
         # stop_name → (fetched_at, rows)
         self._eta_cache: dict[str, tuple[float, list[StopArrival]]] = {}
@@ -371,7 +387,8 @@ class TdxBusProvider(BusProvider):
 
         async def _fetch() -> list[StopArrival]:
             uids = self._kiosk_uids.get(stop_name)
-            return await (self._fetch_eta_by_uids(uids) if uids else self._fetch_eta_by_name(stop_name))
+            rows = await (self._fetch_eta_by_uids(uids) if uids else self._fetch_eta_by_name(stop_name))
+            return await self._with_scheduled_times(rows)
 
         # TtlCache.get_or_fetch leaves fetched_at unbumped on a stale-serve, so
         # staleness keeps accumulating toward _MAX_STALE_SECONDS instead of an
@@ -398,7 +415,7 @@ class TdxBusProvider(BusProvider):
                     {"$filter": f"SubRouteName/Zh_tw eq '{_odata_escape(route_name)}'"},
                 )
             received_at = self._wall_clock()
-            return [self._norm_stop_eta(r, route_name, received_at) for r in raw]
+            return await self._with_scheduled_times([self._norm_stop_eta(r, route_name, received_at) for r in raw])
 
         def _touch(key: str) -> None:
             self._route_estimate_cache.move_to_end(key)
@@ -548,6 +565,78 @@ class TdxBusProvider(BusProvider):
             del self._stop_routes_by_stop[key]
             self._kiosk_uids.pop(key, None)
         self._stop_routes_sweep_threshold = max(_MIN_STOP_ROUTES_SWEEP, 2 * len(self._stop_routes_by_stop))
+
+    # ── Scheduled times (N1 has none before a bus departs) ─────────────────────
+
+    async def _with_scheduled_times[T: (StopArrival, RouteStopEstimate)](self, rows: list[T]) -> list[T]:
+        """Fill `scheduled_time` on not-departed rows from today's timetable.
+
+        N1 gives no time for a bus that has not left yet (Yunlin never fills its
+        `ScheduledTime` / `NextBusTime`), so the timetable is the only source.
+        Departed buses keep their live estimate only. A timetable failure never
+        fails the ETA: the rows just stay without a scheduled time.
+        """
+
+        def _needs_time(r: StopArrival | RouteStopEstimate) -> bool:
+            return r.status is StopStatus.NOT_DEPARTED and bool(r.route_name) and r.sequence is not None
+
+        pending = [r for r in rows if _needs_time(r)]
+        if not pending:
+            return rows
+        now = self._wall_clock().astimezone(_TAIPEI)
+        table: _Timetable = {}
+        for scope in {self._timetable_scope(r.route_name) for r in pending}:  # type: ignore[arg-type]
+            try:
+                table.update(await self._load_timetable(scope, now.date()))
+            except Exception as exc:
+                _log.warning("TDX daily timetable unavailable for %s (%s); showing no scheduled time", scope, exc)
+        hhmm = now.strftime("%H:%M")
+        filled: list[T] = []
+        for row in rows:
+            times = table.get((row.route_name, int(row.direction), row.sequence), ()) if _needs_time(row) else ()
+            upcoming = next((t for t in times if t >= hhmm), None)
+            filled.append(replace(row, scheduled_time=upcoming) if upcoming else row)
+        return filled
+
+    @staticmethod
+    def _timetable_scope(route_name: str) -> str:
+        return route_name if _is_intercity(route_name) else "city"
+
+    async def _load_timetable(self, scope: str, today: date) -> _Timetable:
+        """City buses come as one county-wide payload; intercity is fetched per sub-route (the endpoint is nationwide)."""
+
+        async def _fetch() -> _Timetable:
+            if scope == "city":
+                raw = await self._get(f"{_BASE}/DailyTimeTable/City/{_CITY}", {})
+            else:
+                raw = await self._get(
+                    f"{_BASE}/DailyTimeTable/InterCity",
+                    {"$filter": f"SubRouteName/Zh_tw eq '{_odata_escape(scope)}'"},
+                )
+            return self._norm_timetable(raw)
+
+        return await self._timetable_ttl_cache.get_or_fetch(
+            (scope, today),
+            _fetch,
+            ttl=_TIMETABLE_TTL,
+            stale_ttl=_TIMETABLE_TTL + 24 * 3600.0,
+        )
+
+    @staticmethod
+    def _norm_timetable(raw: list[dict]) -> _Timetable:
+        found: dict[tuple[str, int, int], set[str]] = {}
+        for rec in raw:
+            name = _zh(rec.get("SubRouteName"))
+            direction = rec.get("Direction")
+            if not name or direction not in (0, 1):
+                continue
+            for trip in rec.get("Timetables") or []:
+                for stop_time in trip.get("StopTimes") or []:
+                    seq = stop_time.get("StopSequence")
+                    at = stop_time.get("ArrivalTime") or stop_time.get("DepartureTime")
+                    if isinstance(seq, int) and isinstance(at, str):
+                        found.setdefault((name, direction, seq), set()).add(at)
+        return {key: tuple(sorted(times)) for key, times in found.items()}
 
     # ── ETA fetch helpers ──────────────────────────────────────────────────────
 
