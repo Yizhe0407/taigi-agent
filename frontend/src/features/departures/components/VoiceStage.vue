@@ -48,8 +48,14 @@ function chipLabel(chip: StageChip): string {
   return departureMinutesLabel(status)
 }
 
+const NO_COLOR = { bgClass: "bg-kiosk-muted", borderClass: "border-kiosk-muted", textClass: "text-kiosk-muted" }
+
+function toneOf(route: string) {
+  return props.routeColors[route] ?? NO_COLOR
+}
+
 function colorOf(route: string): string {
-  return props.routeColors[route]?.bgClass ?? "bg-kiosk-muted"
+  return toneOf(route).bgClass
 }
 
 function select(chip: StageChip): void {
@@ -105,7 +111,7 @@ function select(chip: StageChip): void {
               :key="current.key"
               :chip="current"
               :status="statusOf(current)"
-              :color-class="colorOf(current.route)"
+              :color="toneOf(current.route)"
               :faded="focused.faded"
               @select="select(current)"
             />
