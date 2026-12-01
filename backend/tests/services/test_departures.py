@@ -426,7 +426,7 @@ def test_render_arrivals_uses_classify(use_provider):
     use_provider(
         FakeBusProvider(
             route_info={
-                "201": {"id": "201", "go_dest": "雲林科技大學", "back_dest": "高鐵雲林站"},
+                "201": {"id": "201", "go_dest": "斗六火車站", "back_dest": "高鐵雲林站"},
             },
             route_estimate=[
                 {"stop_name": "雲林科技大學", "stop_sequence": 1, "direction": 0, "stop_status": 0, "estimate_seconds": 120},
@@ -436,7 +436,43 @@ def test_render_arrivals_uses_classify(use_provider):
         )
     )
 
-    assert asyncio.run(departures.render_arrivals("201", "雲林科技大學")) == ("往雲林科技大學：即將到站\n往高鐵雲林站：約十二分鐘後到這站")
+    assert asyncio.run(departures.render_arrivals("201", "雲林科技大學")) == ("往斗六火車站：即將到站\n往高鐵雲林站：約十二分鐘後到這站")
+
+
+def test_render_arrivals_drops_the_direction_that_ends_here(use_provider):
+    """Like the stop snapshot, a direction terminating at the kiosk is not a
+    bus to board: neither spoken nor shown."""
+    use_provider(
+        FakeBusProvider(
+            route_info={"7131": {"id": "7131", "go_dest": "梅林", "back_dest": "斗六火車站"}},
+            route_estimate=[
+                {"stop_name": "斗六火車站", "stop_sequence": 1, "direction": 0, "stop_status": 1, "estimate_seconds": None},
+                {"stop_name": "斗六火車站", "stop_sequence": 30, "direction": 1, "stop_status": 1, "estimate_seconds": None},
+            ],
+        )
+    )
+
+    async def run():
+        with collect_display() as sink:
+            text = await departures.render_arrivals("7131", "斗六火車站")
+        return text, sink.display
+
+    text, display = asyncio.run(run())
+    assert "往梅林" in text
+    assert "往斗六火車站" not in text
+    assert display == Display("arrivals", cards=(Card("7131", 0),))
+
+
+def test_render_arrivals_says_so_when_this_stop_is_the_only_terminus(use_provider):
+    use_provider(
+        FakeBusProvider(
+            route_info={"7131": {"id": "7131", "go_dest": "梅林", "back_dest": "斗六火車站"}},
+            route_estimate=[
+                {"stop_name": "斗六火車站", "stop_sequence": 30, "direction": 1, "stop_status": 1, "estimate_seconds": None},
+            ],
+        )
+    )
+    assert asyncio.run(departures.render_arrivals("7131", "斗六火車站")) == "斗六火車站 是路線 7131 的終點站，在這裡不能上車。"
 
 
 def test_render_arrivals_skips_traffic_controlled_stop(use_provider):

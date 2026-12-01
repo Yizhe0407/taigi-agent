@@ -20,6 +20,7 @@ from services.departures.provider import get_provider
 from services.departures.rows import (
     _dedup_stop_rows_by_direction,
     _direction_label_from_info,
+    _is_terminal_direction,
     _iter_downstream_directions,
     _iter_route_downstream,
     _rows_for_stop,
@@ -209,6 +210,12 @@ async def render_arrivals(
         matches = _rows_for_stop(data, stop_name, go_back)
         if not matches:
             return f"路線 {route} 不停 {stop_name}。"
+        if go_back is None:
+            # Same rule as the stop snapshot: a direction that ends here takes
+            # no one onward, so it is not a bus to wait for.
+            matches = [stop for stop in matches if not _is_terminal_direction(stop_name, route_info, route_name, stop.direction)]
+            if not matches:
+                return f"{stop_name} 是路線 {route} 的終點站，在這裡不能上車。"
         publish(Display("arrivals", cards=tuple(Card(route_name, int(stop.direction)) for stop in matches)))
 
         now = datetime.now(TAIPEI_TZ)
