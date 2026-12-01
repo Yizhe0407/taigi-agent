@@ -112,10 +112,16 @@ class RouteStopDetailResponse(DepartureResponseModel):
     scheduled_time: str | None = Field(alias="scheduledTime")
 
 
+class RouteBusResponse(DepartureResponseModel):
+    seq: int
+    arriving: bool
+
+
 class RouteDirectionDetailResponse(DepartureResponseModel):
     go_back: int = Field(alias="goBack")
     label: str
     stops: list[RouteStopDetailResponse]
+    buses: list[RouteBusResponse] | None
 
 
 class DepartureRouteDetailResponse(DepartureResponseModel):

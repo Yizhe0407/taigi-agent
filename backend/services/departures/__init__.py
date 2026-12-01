@@ -38,6 +38,7 @@ from services.departures.snapshot import (
     DepartureRouteStatus,
     DepartureSnapshotUnavailable,
     DepartureSummary,
+    RouteBus,
     RouteDetailNotFound,
     RouteDetailUnavailable,
     RouteDirectionDetail,
@@ -57,6 +58,7 @@ __all__ = [
     "DepartureSummary",
     "StopDepartureSnapshot",
     "RouteStopDetail",
+    "RouteBus",
     "RouteDirectionDetail",
     "DepartureRouteDetail",
     # exceptions

@@ -12,6 +12,7 @@ import api.chat as chat
 from agent.session import AgentSession
 from api import app
 from api.session_store import ChatSessionStore
+from services.departures.display import Card, Display, publish
 
 
 def _sse_payloads(text: str) -> list[dict]:
@@ -50,6 +51,7 @@ def test_stream_endpoint_emits_deltas_then_done(tmp_path, monkeypatch):
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("text/event-stream")
     assert _sse_payloads(response.text) == [
+        {"display": None},
         {"delta": "第一句。"},
         {"delta": "第二句。"},
         {"done": True},
@@ -83,5 +85,30 @@ def test_stream_endpoint_midstream_error_becomes_error_event(tmp_path, monkeypat
         response = client.post(f"/api/chat/sessions/{session_id}/messages/stream", json={"message": "hi"})
 
     payloads = _sse_payloads(response.text)
-    assert payloads[0] == {"delta": "講到一半"}
+    assert payloads[:2] == [{"display": None}, {"delta": "講到一半"}]
     assert "error" in payloads[-1]
+
+
+def test_stream_sends_the_screen_before_the_text_and_again_only_when_it_changes(tmp_path, monkeypatch):
+    async def lookup_then_reply(self, message: str):
+        publish(Display("arrivals", cards=(Card("201", 0, "斗六火車站"),)))
+        yield "201 三分鐘後到。"
+        yield "車程約十二分鐘。"
+        publish(Display("arrivals", cards=(Card("7", 0),)))
+        yield "另外 7 號也會到。"
+
+    monkeypatch.setattr(AgentSession, "respond_stream", lookup_then_reply)
+
+    with _make_session(tmp_path, monkeypatch) as (client, session_id):
+        response = client.post(f"/api/chat/sessions/{session_id}/messages/stream", json={"message": "hi"})
+
+    first = {"kind": "arrivals", "cards": [{"route": "201", "goBack": 0, "destination": "斗六火車站"}], "routes": [], "append": False, "rescued": None}
+    both = {**first, "cards": first["cards"] + [{"route": "7", "goBack": 0, "destination": None}]}
+    assert _sse_payloads(response.text) == [
+        {"display": first},
+        {"delta": "201 三分鐘後到。"},
+        {"delta": "車程約十二分鐘。"},
+        {"display": both},
+        {"delta": "另外 7 號也會到。"},
+        {"done": True},
+    ]

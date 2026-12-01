@@ -6,6 +6,7 @@ from unittest.mock import patch
 import pytest
 
 from providers.bus import (
+    BusPosition,
     BusProvider,
     Direction,
     RouteAtStop,
@@ -15,7 +16,9 @@ from providers.bus import (
     StopStatus,
 )
 from services import departures
+from services.departures import RouteBus
 from services.departures import provider as _departures_provider
+from services.departures.display import Card, Display, collect_display, publish
 from services.departures.normalize import TAIPEI_TZ
 from services.departures.renderers import _dest_arrival_text
 from services.departures.rows import _is_terminal_direction
@@ -95,7 +98,11 @@ class FakeBusProvider(BusProvider):
         routes_at_stop: list[dict] | None = None,
         eta_error: Exception | None = None,
         route_estimate_error: Exception | None = None,
+        bus_positions: list[BusPosition] | None = None,
+        bus_positions_error: Exception | None = None,
     ) -> None:
+        self._bus_positions = bus_positions or []
+        self._bus_positions_error = bus_positions_error
         self._route_info = route_info or {}
         self._eta_at_stop = eta_at_stop or []
         self._route_estimate = route_estimate or []
@@ -124,6 +131,11 @@ class FakeBusProvider(BusProvider):
             raise self._route_estimate_error
         rows = self._route_estimate_by_id.get(sub_route_name, self._route_estimate)
         return [_estimate(row, sub_route_name) for row in rows]
+
+    async def fetch_bus_positions(self, route_name: str) -> list[BusPosition]:
+        if self._bus_positions_error is not None:
+            raise self._bus_positions_error
+        return [p for p in self._bus_positions if p.route_name == route_name]
 
     async def load_route_info(self, stop_name: str) -> dict[str, RouteInfo]:
         # Like a real adapter, route topology comes with route discovery: each
@@ -1083,3 +1095,148 @@ def test_build_departure_snapshot_records_filtered_terminal_direction(use_provid
         asyncio.run(departures.build_departure_snapshot("斗六火車站", updated_at=_updated_at()))
 
     mock_get_telemetry.return_value.record_departure_decision.assert_called_once_with(decision="filtered_terminal_direction")
+
+
+# ── display: what the screen shows beside the spoken answer ──────────────────
+
+
+def _displayed(coro):
+    async def run():
+        with collect_display() as sink:
+            text = await coro
+        return text, sink.display
+
+    return asyncio.run(run())
+
+
+def test_destination_answer_shows_the_bus_it_speaks_about(use_provider):
+    _two_routes_to_station(use_provider)
+    _, display = _displayed(departures.render_arrivals_to_destination("斗六火車站", "雲林科技大學"))
+    assert display == Display("arrivals", cards=(Card("301", 0, "斗六火車站"),))
+
+
+def test_follow_up_appends_the_next_bus_and_keeps_the_screen_when_none_left(use_provider):
+    _two_routes_to_station(use_provider)
+    _, display = _displayed(departures.render_other_arrivals("斗六火車站", ["301"], "雲林科技大學"))
+    assert display == Display("arrivals", cards=(Card("201", 0, "斗六火車站"),), append=True)
+    _, display = _displayed(departures.render_other_arrivals("斗六火車站", ["301", "201"], "雲林科技大學"))
+    assert display == Display("arrivals", append=True)
+
+
+def test_rescued_answer_marks_the_card_with_what_it_guessed(use_provider):
+    use_provider(
+        FakeBusProvider(
+            route_info={"201": {"id": "201", "go_dest": "斗六火車站", "back_dest": "雲林科技大學"}},
+            route_estimate=[
+                {"direction": 0, "stop_sequence": 1, "stop_name": "雲林科技大學", "stop_status": 0, "estimate_seconds": 0},
+                {"direction": 0, "stop_sequence": 2, "stop_name": "斗六火車站", "stop_status": 0, "estimate_seconds": 600},
+            ],
+        )
+    )
+    _, display = _displayed(departures.render_arrivals_to_destination("斗溜火車站", "雲林科技大學"))
+    assert display == Display("arrivals", cards=(Card("201", 0, "斗六火車站"),), rescued="斗六火車站")
+
+
+def test_rescue_that_also_misses_shows_nothing(use_provider):
+    use_provider(
+        FakeBusProvider(
+            route_info={"201": {"id": "201", "go_dest": "高鐵雲林站", "back_dest": "雲林科技大學"}},
+            route_estimate=[{"direction": 0, "stop_sequence": 1, "stop_name": "雲林科技大學", "stop_status": 0, "estimate_seconds": 600}],
+        )
+    )
+    text, display = _displayed(departures.render_arrivals("202", "雲林科技大學", 1))
+    assert text.startswith("本站沒有路線")
+    assert display is None
+
+
+def test_all_last_departed_points_at_the_routes_instead_of_a_card(use_provider):
+    rows = [
+        {"direction": 0, "stop_sequence": 1, "stop_name": "雲林科技大學", "stop_status": 3, "estimate_seconds": None},
+        {"direction": 0, "stop_sequence": 2, "stop_name": "斗六火車站", "stop_status": 3, "estimate_seconds": None},
+    ]
+    use_provider(
+        FakeBusProvider(
+            route_info={"201": {"id": "201", "go_dest": "斗六火車站", "back_dest": "雲林科技大學"}},
+            route_estimate=rows,
+        )
+    )
+    _, display = _displayed(departures.render_arrivals_to_destination("斗六火車站", "雲林科技大學"))
+    assert display == Display("highlight", routes=("201",))
+
+
+def test_stop_on_route_shows_the_line_up_to_the_real_stop_name(use_provider):
+    use_provider(
+        FakeBusProvider(
+            route_info={"201": {"id": "201", "go_dest": "斗六火車站", "back_dest": "雲林科技大學"}},
+            route_estimate=[
+                {"direction": 0, "stop_sequence": 1, "stop_name": "雲林科技大學", "stop_status": 0, "estimate_seconds": 0},
+                {"direction": 0, "stop_sequence": 2, "stop_name": "斗六火車站", "stop_status": 0, "estimate_seconds": 600},
+            ],
+        )
+    )
+    _, display = _displayed(departures.render_stop_on_route("201", "斗六", "雲林科技大學"))
+    assert display == Display("route", cards=(Card("201", 0, "斗六火車站"),))
+    _, display = _displayed(departures.render_stop_on_route("201", "台北", "雲林科技大學"))
+    assert display is None
+
+
+def test_routes_here_highlight_but_another_stop_does_not(use_provider):
+    use_provider(FakeBusProvider(routes_at_stop=[{"sub_route_name": "201"}, {"sub_route_name": "7126"}]))
+    _, display = _displayed(departures.render_routes_at_stop("雲林科技大學", here=True))
+    assert display == Display("highlight", routes=("201", "7126"))
+    _, display = _displayed(departures.render_routes_at_stop("斗六火車站"))
+    assert display is None
+
+
+def test_publish_outside_a_turn_is_a_no_op():
+    publish(Display("highlight", routes=("201",)))
+
+
+def test_one_turn_merges_lookups_and_cards_outrank_highlights():
+    async def run():
+        with collect_display() as sink:
+            await asyncio.gather(
+                asyncio.to_thread(lambda: None),
+                _publish_later(Display("arrivals", cards=(Card("201", 0),))),
+                _publish_later(Display("arrivals", cards=(Card("7", 1),))),
+                _publish_later(Display("highlight", routes=("8",))),
+            )
+        return sink.display
+
+    assert asyncio.run(run()) == Display("arrivals", cards=(Card("201", 0), Card("7", 1)))
+
+
+async def _publish_later(display):
+    await asyncio.sleep(0)
+    publish(display)
+
+
+def test_route_detail_carries_bus_positions(use_provider):
+    use_provider(
+        FakeBusProvider(
+            route_info={"201": {"id": "201", "go_dest": "斗六火車站", "back_dest": "雲林科技大學"}},
+            route_estimate=[
+                {"direction": 0, "stop_sequence": 1, "stop_name": "雲林科技大學", "stop_status": 0, "estimate_seconds": 0},
+                {"direction": 0, "stop_sequence": 2, "stop_name": "斗六火車站", "stop_status": 0, "estimate_seconds": 600},
+            ],
+            bus_positions=[
+                BusPosition("201", Direction.OUTBOUND, "AAA-1", 2, "斗六火車站", False),
+                BusPosition("201", Direction.INBOUND, "BBB-2", 1, "斗六火車站", True),
+            ],
+        )
+    )
+    detail = asyncio.run(departures.build_route_detail("201", "雲林科技大學"))
+    assert detail.directions[0].buses == (RouteBus(seq=2, arriving=False),)
+
+
+def test_route_detail_without_positions_still_answers(use_provider):
+    use_provider(
+        FakeBusProvider(
+            route_info={"201": {"id": "201", "go_dest": "斗六火車站", "back_dest": "雲林科技大學"}},
+            route_estimate=[{"direction": 0, "stop_sequence": 1, "stop_name": "雲林科技大學", "stop_status": 0, "estimate_seconds": 0}],
+            bus_positions_error=RuntimeError("A2 down"),
+        )
+    )
+    detail = asyncio.run(departures.build_route_detail("201", "雲林科技大學"))
+    assert detail.directions[0].buses is None
+    assert detail.directions[0].stops[0].minutes == 0

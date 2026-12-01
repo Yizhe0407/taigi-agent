@@ -1039,3 +1039,64 @@ def test_route_refresh_with_no_snapshot_and_both_endpoints_down_raises(monkeypat
     with pytest.raises(httpx.HTTPStatusError):
         asyncio.run(provider.load_route_info("雲林科技大學"))
     assert "雲林科技大學" not in provider._stop_routes_by_stop
+
+
+def _a2(plate, seq, event, *, gps="2026-12-01T14:58:30+08:00", duty=1, direction=0):
+    return {
+        "PlateNumb": plate,
+        "SubRouteName": {"Zh_tw": "201"},
+        "Direction": direction,
+        "StopName": {"Zh_tw": f"站{seq}"},
+        "StopSequence": seq,
+        "A2EventType": event,
+        "DutyStatus": duty,
+        "GPSTime": gps,
+    }
+
+
+def test_fetch_bus_positions_keeps_latest_row_per_vehicle(monkeypatch):
+    calls = []
+
+    class Client:
+        async def post(self, url, **kwargs):
+            return _FakeResp(_TOKEN)
+
+        async def get(self, url, **kwargs):
+            calls.append((url, kwargs["params"]["$filter"]))
+            return _FakeResp(
+                [
+                    _a2("AAA-1", 3, 0, gps="2026-12-01T14:58:00+08:00"),
+                    _a2("AAA-1", 4, 1, gps="2026-12-01T14:58:30+08:00"),
+                    _a2("-1", 2, 1),
+                    _a2("BBB-2", 9, 1, duty=2),
+                ]
+            )
+
+    monkeypatch.setattr(tdx_bus, "get_http_client", lambda: Client())
+    positions = asyncio.run(TdxBusProvider("id", "secret").fetch_bus_positions("201"))
+
+    assert calls == [(f"{tdx_bus._BASE}/RealTimeNearStop/City/YunlinCounty", "SubRouteName/Zh_tw eq '201'")]
+    assert [(p.vehicle_id, p.sequence, p.stop_name, p.arriving, p.direction) for p in positions] == [("AAA-1", 4, "站4", True, Direction.OUTBOUND)]
+
+
+def test_fetch_bus_positions_intercity_endpoint_and_short_cache(monkeypatch):
+    calls = []
+
+    class Client:
+        async def post(self, url, **kwargs):
+            return _FakeResp(_TOKEN)
+
+        async def get(self, url, **kwargs):
+            calls.append(url)
+            return _FakeResp([])
+
+    monkeypatch.setattr(tdx_bus, "get_http_client", lambda: Client())
+    now = [0.0]
+    provider = TdxBusProvider("id", "secret", clock=lambda: now[0])
+    asyncio.run(provider.fetch_bus_positions("7120"))
+    now[0] += 5
+    asyncio.run(provider.fetch_bus_positions("7120"))
+    assert calls == [f"{tdx_bus._BASE}/RealTimeNearStop/InterCity"]
+    now[0] += 6
+    asyncio.run(provider.fetch_bus_positions("7120"))
+    assert len(calls) == 2

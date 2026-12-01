@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import NamedTuple
 
 from providers.bus import BusProvider, Direction, RouteInfo, RouteStopEstimate
 from services.departures.classification import DepartureSection, StopClassification, _classify_stop
+from services.departures.display import Card, Display, collect_display, publish
 from services.departures.fuzzy_match import (
     _fuzzy_candidates,
     _lookup_route,
@@ -103,10 +104,10 @@ async def _resolve_route_estimate(
     stop_name: str,
     *,
     fuzzy: bool = False,
-) -> tuple[dict[str, RouteInfo], list[RouteStopEstimate]] | _RouteMiss | str:
+) -> tuple[dict[str, RouteInfo], list[RouteStopEstimate], str] | _RouteMiss | str:
     """Shared prologue for single-route renderers.
 
-    Returns (route_info, estimate_data) on success, `_RouteMiss` when the route
+    Returns (route_info, estimate_data, resolved route name) on success, `_RouteMiss` when the route
     isn't served here (carrying similarity-ranked ASR-rescue candidates from the
     already-fetched `route_info` — no extra HTTP round-trip), or an error string
     on provider failure. `fuzzy` uses loose route-key matching (`_lookup_route`);
@@ -127,7 +128,7 @@ async def _resolve_route_estimate(
     data = await _safe_provider_call(provider.fetch_route_estimate(route_name))
     if data is None:
         return _QUERY_FAILED
-    return route_info, data
+    return route_info, data, route_name
 
 
 def _miss_to_str(miss: _RouteMiss) -> str:
@@ -155,8 +156,12 @@ async def _rescue_or(
     """
     if rescue and candidates:
         best = candidates[0]
-        inner = await retry(best)
+        # Its own scope: a retry that also misses must leave nothing on screen.
+        with collect_display() as retried:
+            inner = await retry(best)
         if _is_real_status(inner):
+            if retried.display is not None:
+                publish(replace(retried.display, rescued=best))
             return f"{_rescue_prefix(best)}\n{inner}"
     return miss()
 
@@ -168,22 +173,22 @@ async def _render_with_rescue(
     fuzzy: bool,
     rescue: bool,
     retry: Callable[[str], Awaitable[str]],
-    body: Callable[[dict[str, RouteInfo], list[RouteStopEstimate]], str],
+    body: Callable[[dict[str, RouteInfo], list[RouteStopEstimate], str], str],
 ) -> str:
     """Shared prologue for single-route renderers.
 
     Resolves `route` at `stop_name` via `_resolve_route_estimate`; a mis-heard
     route (`_RouteMiss`) goes through `_rescue_or`, a provider failure returns
     its error string as-is, and a successful resolution hands
-    `(route_info, estimate_data)` to `body` for the renderer-specific part.
+    `(route_info, estimate_data, route_name)` to `body` for the renderer-specific part.
     """
     resolved = await _resolve_route_estimate(route, stop_name, fuzzy=fuzzy)
     if isinstance(resolved, _RouteMiss):
         return await _rescue_or(resolved.candidates, rescue, retry, lambda: _miss_to_str(resolved))
     if isinstance(resolved, str):
         return resolved
-    route_info, data = resolved
-    return body(route_info, data)
+    route_info, data, route_name = resolved
+    return body(route_info, data, route_name)
 
 
 async def render_arrivals(
@@ -200,10 +205,11 @@ async def render_arrivals(
     prefix (see `_rescue_or`). `_rescue=False` guards the one-hop recursion.
     """
 
-    def _body(route_info: dict[str, RouteInfo], data: list[RouteStopEstimate]) -> str:
+    def _body(route_info: dict[str, RouteInfo], data: list[RouteStopEstimate], route_name: str) -> str:
         matches = _rows_for_stop(data, stop_name, go_back)
         if not matches:
             return f"路線 {route} 不停 {stop_name}。"
+        publish(Display("arrivals", cards=tuple(Card(route_name, int(stop.direction)) for stop in matches)))
 
         now = datetime.now(TAIPEI_TZ)
         results = []
@@ -248,6 +254,7 @@ async def render_stop_arrival_statuses(
 
     if not any(sections.values()) and snapshot.summary.unknown_count == 0:
         return f"{stop_name} 目前無到站狀態資料"
+    publish(Display("highlight", routes=tuple(dict.fromkeys(r.route for r in snapshot.routes if r.section in _SECTION_GROUP_LABEL))))
 
     results = [f"{stop_name} 目前到站狀態："]
     for title, lines in sections.items():
@@ -273,10 +280,11 @@ async def render_route_stops(route: str, stop_name: str, *, _rescue: bool = True
     one-hop recursion.
     """
 
-    def _body(route_info: dict[str, RouteInfo], data: list[RouteStopEstimate]) -> str:
+    def _body(route_info: dict[str, RouteInfo], data: list[RouteStopEstimate], route_name: str) -> str:
         by_direction = _stops_by_direction_with_seq(data)
         if not by_direction:
             return f"查無路線 {route} 的站牌。"
+        publish(Display("route", cards=tuple(Card(route_name, int(direction)) for direction in sorted(by_direction))))
 
         results = []
         for direction, stops in sorted(by_direction.items()):
@@ -315,13 +323,15 @@ async def render_stop_on_route(
     guards the one-hop recursion.
     """
 
-    def _body(route_info: dict[str, RouteInfo], data: list[RouteStopEstimate]) -> str:
-        matched = [
-            _direction_label_from_info(route_info, route, direction)
+    def _body(route_info: dict[str, RouteInfo], data: list[RouteStopEstimate], route_name: str) -> str:
+        reached = [
+            (direction, next(n for n in downstream if _name_matches(stop_name, n)))
             for direction, downstream in sorted(_iter_downstream_directions(data, kiosk_stop), key=lambda item: item[0])
             if any(_name_matches(stop_name, n) for n in downstream)
         ]
-        if matched:
+        if reached:
+            publish(Display("route", cards=tuple(Card(route_name, int(direction), real) for direction, real in reached)))
+            matched = [_direction_label_from_info(route_info, route, direction) for direction, _ in reached]
             return f"有，{route} {'、'.join(matched)}有停{stop_name}。"
         return f"沒有，{route} 不停{stop_name}。"
 
@@ -399,6 +409,11 @@ class _RouteHit(NamedTuple):
     section: DepartureSection
     route_name: str
     status: str  # kiosk-side status alone, for the follow-up sentence
+    direction: int
+    destination: str  # the real stop name the query resolved to on this direction
+
+    def card(self) -> Card:
+        return Card(self.route_name, self.direction, self.destination)
 
 
 @dataclass(frozen=True)
@@ -463,7 +478,8 @@ async def _route_arrival_hits(
             dir_label = "（循環）"
 
         status, dest_suffix, sort_minutes, section = _boarding_status(data, kiosk_stop, direction, canonical, now)
-        hits.append(_RouteHit(f"{match.route_name} {dir_label}：{status}{dest_suffix}", sort_minutes, section, match.route_name, status))
+        text = f"{match.route_name} {dir_label}：{status}{dest_suffix}"
+        hits.append(_RouteHit(text, sort_minutes, section, match.route_name, status, int(direction), canonical))
     return hits
 
 
@@ -497,7 +513,9 @@ def _summarize_route_hits(raw: list[_RouteHit], canonical: str) -> str:
     """
     fastest = _fastest_hit(raw)
     if fastest is not None:
+        publish(Display("arrivals", cards=(fastest.card(),)))
         return fastest.text
+    publish(Display("highlight", routes=tuple(dict.fromkeys(hit.route_name for hit in raw))))
     by_eta = sorted(raw, key=lambda hit: hit.sort_minutes)
     if any(hit.section == DepartureSection.LAST_DEPARTED for hit in by_eta):
         return f"去{canonical}的公車今天班次都跑完了，末班已經開走囉。"
@@ -578,8 +596,11 @@ async def render_other_arrivals(
             return _QUERY_FAILED
         hits, canonical = found
         nxt = _fastest_hit([hit for hit in hits if hit.route_name not in said_set])
+        # append: the buses already on screen stay, so the rider can compare them.
         if nxt is None:
+            publish(Display("arrivals", append=True))
             return f"去{canonical}沒有別台車了喔。"
+        publish(Display("arrivals", cards=(nxt.card(),), append=True))
         return f"還有一班是{nxt.route_name}，{nxt.status.replace('未發車', '還沒發車', 1)}。"
 
     try:
@@ -589,8 +610,10 @@ async def render_other_arrivals(
     for section in (DepartureSection.AVAILABLE, DepartureSection.NOT_DEPARTED):
         for r in snapshot.routes:
             if r.section == section and r.route not in said_set:
+                publish(Display("arrivals", cards=(Card(r.route, r.go_back),), append=True))
                 status = _incoming_text(r.status_text, r.scheduled_time).replace("未發車", "還沒發車", 1)
                 return f"還有一班是{r.route}，{status}。"
+    publish(Display("arrivals", append=True))
     return "目前沒有別台車了喔。"
 
 
@@ -640,7 +663,7 @@ async def render_arrivals_to_destination(
     return _summarize_route_hits(raw, _pick_canonical_destination(matches))
 
 
-async def render_routes_at_stop(stop_name: str) -> str:
+async def render_routes_at_stop(stop_name: str, *, here: bool = False) -> str:
     """Render the list of routes serving `stop_name` (no ETA, no classify)."""
     provider = get_provider()
     data = await _safe_provider_call(provider.fetch_routes_at_stop(stop_name))
@@ -652,4 +675,6 @@ async def render_routes_at_stop(stop_name: str) -> str:
 
     # One line per route: the same route appears once per direction upstream.
     routes = dict.fromkeys(row.route_name for row in data if row.route_name)
+    if here:
+        publish(Display("highlight", routes=tuple(routes)))
     return f"{stop_name} 停靠路線：\n" + "\n".join(routes)

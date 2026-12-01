@@ -15,6 +15,7 @@ from services.departures import (
     DepartureSection,
     DepartureSnapshotUnavailable,
     DepartureSummary,
+    RouteBus,
     RouteDetailNotFound,
     RouteDirectionDetail,
     RouteStopDetail,
@@ -116,6 +117,7 @@ def _departure_route_detail() -> DepartureRouteDetail:
                         scheduled_time=None,
                     ),
                 ),
+                buses=(RouteBus(seq=1, arriving=True),),
             ),
         ),
     )
@@ -278,6 +280,7 @@ def test_get_departure_route_detail_returns_structured_stops(monkeypatch):
                         "scheduledTime": None,
                     },
                 ],
+                "buses": [{"seq": 1, "arriving": True}],
             },
         ],
     }

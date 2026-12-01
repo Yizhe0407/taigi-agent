@@ -1135,3 +1135,55 @@ def test_trailing_ellipsis_still_answers_when_user_stays_quiet():
 
     asyncio.run(run())
     assert any(isinstance(f, LLMFullResponseStartFrame) for f in pushed)
+
+
+def test_display_goes_out_before_the_first_spoken_text():
+    from pipecat.frames.frames import TextFrame
+
+    from services.departures.display import Card, Display, publish
+
+    timeline = []
+
+    class _RecordingProcessor(_FakeProcessor):
+        async def push_frame(self, frame, direction=FrameDirection.DOWNSTREAM):
+            if isinstance(frame, TextFrame):
+                timeline.append(("text", frame.text))
+
+    proc = _RecordingProcessor("sess-1", lambda event: timeline.append((event["type"], event.get("display"))))
+
+    def fake_stream(sid, msg, **kwargs):
+        async def gen():
+            await asyncio.gather(asyncio.sleep(0), _publish(Display("arrivals", cards=(Card("201", 0),))))
+            yield "201 三分鐘後到。"
+
+        return gen()
+
+    async def _publish(display):
+        publish(display)
+
+    async def run():
+        with patch("api.chat.respond_in_session_stream", fake_stream):
+            await proc._run_agent_inference("test", DIRECTION)
+
+    asyncio.run(run())
+    card = {"kind": "arrivals", "cards": [{"route": "201", "goBack": 0, "destination": None}], "routes": [], "append": False, "rescued": None}
+    assert timeline[:3] == [("transcript", None), ("display", card), ("text", "201 三分鐘後到。")]
+    assert [entry for entry in timeline if entry[0] == "display"] == [("display", card)]
+
+
+def test_turn_without_a_lookup_tells_the_screen_to_clear():
+    events = []
+    proc = _FakeProcessor("sess-1", events.append)
+
+    def fake_stream(sid, msg, **kwargs):
+        async def gen():
+            yield "你好。"
+
+        return gen()
+
+    async def run():
+        with patch("api.chat.respond_in_session_stream", fake_stream):
+            await proc._run_agent_inference("test", DIRECTION)
+
+    asyncio.run(run())
+    assert {"type": "display", "display": None} in events

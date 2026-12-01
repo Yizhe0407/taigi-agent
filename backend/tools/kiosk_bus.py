@@ -27,7 +27,7 @@ async def get_routes_at_stop(stop_name: str) -> str:
 
 async def get_routes_at_stop_here() -> str:
     """查詢本站停靠路線（Router 直接呼叫，無需傳站名）。"""
-    return await departures.render_routes_at_stop(kiosk_stop_name())
+    return await departures.render_routes_at_stop(kiosk_stop_name(), here=True)
 
 
 async def get_route_stops(route: str) -> str:

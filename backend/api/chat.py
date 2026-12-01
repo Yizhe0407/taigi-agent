@@ -27,6 +27,7 @@ from agent.tool_dispatch import ToolHandler
 from api.session_store import ChatSessionStore, SessionTombstonedError
 from async_lifecycle import create_lifecycle_task, join_task, run_in_thread
 from config import get_settings, make_agent_session
+from services.departures.display import Display, DisplaySink, bind_display
 
 from .request_limits import CHAT_MESSAGE_RATE_LIMIT, CHAT_SESSION_RATE_LIMIT
 from .sse import SSE_HEADERS, sse_event
@@ -422,7 +423,8 @@ async def create_chat_session(session_id: UUID) -> ChatSessionResponse:
 async def send_chat_message_stream(session_id: UUID, body: ChatMessageRequest) -> StreamingResponse:
     """SSE 逐 chunk 推回覆。
 
-    事件格式：`{"delta": 文字}`… 結尾 `{"done": true}`；串流中的錯誤以
+    事件格式：`{"display": 畫面資料或 null}` 先於第一段 `{"delta": 文字}`，之後只在
+    工具結果改變畫面時再送；結尾 `{"done": true}`；串流中的錯誤以
     `{"error": 訊息}` 事件收尾（HTTP status 已送出，無法改）。
     """
     session_key = str(session_id)
@@ -439,10 +441,27 @@ async def send_chat_message_stream(session_id: UUID, body: ChatMessageRequest) -
             body.message,
             runtime=runtime,
         )
+        display = DisplaySink()
+        shown: list[Display | None] = []
+
+        def display_event() -> str | None:
+            if shown and shown[-1] == display.display:
+                return None
+            shown.append(display.display)
+            return sse_event({"display": None if display.display is None else display.display.to_json()})
+
         try:
             async with aclosing(response_stream):
-                async for chunk in response_stream:
+                while True:
+                    with bind_display(display):
+                        chunk = await anext(response_stream, None)
+                    if chunk is None:
+                        break
+                    if (event := display_event()) is not None:
+                        yield event
                     yield sse_event({"delta": chunk})
+            if (event := display_event()) is not None:
+                yield event
             yield sse_event({"done": True})
         except LookupError:
             yield sse_event({"error": "對話階段不存在或已過期，請重新開始"})

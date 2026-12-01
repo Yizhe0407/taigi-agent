@@ -20,6 +20,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from providers.bus import (
+    BusPosition,
     BusProvider,
     Direction,
     RouteAtStop,
@@ -30,6 +31,7 @@ from providers.bus import (
 )
 
 _TAIPEI = ZoneInfo("Asia/Taipei")
+_DWELL = timedelta(seconds=30)
 NETWORK_PATH = Path(__file__).with_name("fake_bus_network.json")
 
 
@@ -172,3 +174,36 @@ class FakeBusProvider(BusProvider):
                 inbound_stops=inbound,
             )
         return infos
+
+    async def fetch_bus_positions(self, route_name: str) -> list[BusPosition]:
+        directions = self._routes.get(route_name)
+        if directions is None:
+            return []
+        now = self._clock()
+        local = now.astimezone(_TAIPEI)
+        positions: list[BusPosition] = []
+        for direction, patterns in directions.items():
+            main = self._main_stops(patterns)
+            for pattern in patterns:
+                for start, days in pattern.trips:
+                    if days[local.weekday()] != "1":
+                        continue
+                    departure = datetime.combine(local.date(), start, _TAIPEI)
+                    if not departure <= now <= departure + timedelta(minutes=pattern.offsets[-1]):
+                        continue
+                    index = max(i for i, offset in enumerate(pattern.offsets) if departure + timedelta(minutes=offset) <= now)
+                    stop_name = pattern.stops[index]
+                    if stop_name not in main:
+                        continue
+                    positions.append(
+                        BusPosition(
+                            route_name=route_name,
+                            direction=direction,
+                            vehicle_id=f"FAKE-{route_name}-{start:%H%M}",
+                            sequence=main.index(stop_name) + 1,
+                            stop_name=stop_name,
+                            arriving=now - (departure + timedelta(minutes=pattern.offsets[index])) < _DWELL,
+                            seen_at=now,
+                        )
+                    )
+        return positions

@@ -6,7 +6,7 @@ from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime
 
-from providers.bus import Direction, RouteStopEstimate
+from providers.bus import BusPosition, Direction, RouteStopEstimate
 from services.departures.classification import (
     DepartureDecision,
     DepartureSection,
@@ -85,10 +85,18 @@ class RouteStopDetail:
 
 
 @dataclass(frozen=True)
+class RouteBus:
+    seq: int
+    arriving: bool
+
+
+@dataclass(frozen=True)
 class RouteDirectionDetail:
     go_back: int
     label: str
     stops: tuple[RouteStopDetail, ...]
+    # None: positions unavailable right now, as opposed to () no bus running.
+    buses: tuple[RouteBus, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -194,6 +202,12 @@ async def build_departure_snapshot(
     )
 
 
+def _buses(positions: list[BusPosition] | None, direction: Direction) -> tuple[RouteBus, ...] | None:
+    if positions is None:
+        return None
+    return tuple(sorted((RouteBus(seq=p.sequence, arriving=p.arriving) for p in positions if p.direction == direction), key=lambda b: b.seq))
+
+
 async def build_route_detail(
     route: str,
     stop_name: str,
@@ -212,11 +226,21 @@ async def build_route_detail(
         raise RouteDetailNotFound(f"在 {stop_name} 找不到停靠路線 {route}")
     route_id = route
 
-    try:
-        estimate_data = await provider.fetch_route_estimate(route)
-    except Exception as error:
-        _log.warning("Route detail fetch (fetch_route_estimate) failed: %s", error)
-        raise RouteDetailUnavailable(_ROUTE_DETAIL_UNAVAILABLE) from error
+    estimate_result, positions_result = await asyncio.gather(
+        provider.fetch_route_estimate(route),
+        provider.fetch_bus_positions(route),
+        return_exceptions=True,
+    )
+    if isinstance(estimate_result, BaseException):
+        _log.warning("Route detail fetch (fetch_route_estimate) failed: %s", estimate_result)
+        raise RouteDetailUnavailable(_ROUTE_DETAIL_UNAVAILABLE) from estimate_result
+    estimate_data = estimate_result
+    positions: list[BusPosition] | None
+    if isinstance(positions_result, BaseException):
+        _log.warning("Route detail fetch (fetch_bus_positions) failed: %s", positions_result)
+        positions = None
+    else:
+        positions = positions_result
 
     if estimate_data is None:
         raise RouteDetailUnavailable(_ROUTE_DETAIL_UNAVAILABLE)
@@ -240,6 +264,7 @@ async def build_route_detail(
             go_back=int(row_direction),
             label=_direction_label_from_info(route_info, route, row_direction),
             stops=tuple(sorted(stops, key=lambda s: s.seq)),
+            buses=_buses(positions, row_direction),
         )
         for row_direction, stops in sorted(by_direction.items())
         if stops

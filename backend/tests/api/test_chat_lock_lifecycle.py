@@ -417,8 +417,8 @@ def test_sse_disconnect_closes_nested_agent_stream_and_releases_lock(tmp_path, m
         llm_owner = _llm_clients.startup_current_loop()
         response = await chat.send_chat_message_stream(session_uuid, chat.ChatMessageRequest(message="hello"))
         body_iterator = cast(AsyncGenerator[str, None], response.body_iterator)
-        first = await anext(body_iterator)
-        assert "第一段" in first
+        assert "display" in await anext(body_iterator)
+        assert "第一段" in await anext(body_iterator)
         state = runtime.session_lock_states[session_id]
         assert state.lock.locked()
 

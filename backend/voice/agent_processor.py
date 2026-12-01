@@ -27,6 +27,7 @@ from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 
 from api.session_store import SessionTombstonedError
 from async_lifecycle import AsyncResourceOwner, OwnedAsyncResource, create_lifecycle_task, join_task, run_in_thread
+from services.departures.display import Display, collect_display
 
 _log = logging.getLogger(__name__)
 
@@ -428,68 +429,79 @@ class TaigiBusAgentProcessor(FrameProcessor):
 
         owned_stream: OwnedAsyncResource[Any] | None = None
         stream: AsyncGenerator[str, None] | None = None
-        try:
-            try:
-                if self._closing:
-                    return
-                if self._send_event:
-                    self._send_event({"type": "transcript", "text": text, "role": "user"})
+        with collect_display() as display:
+            shown: list[Display | None] = []
 
-                opened = await self._open_stream(text, stream_kwargs)
-                if opened is None:
+            def show_display() -> None:
+                # Sent before the first sentence is spoken; again only if a later tool round changed it.
+                if self._send_event and (not shown or shown[-1] != display.display):
+                    shown.append(display.display)
+                    self._send_event({"type": "display", "display": None if display.display is None else display.display.to_json()})
+
+            try:
+                try:
+                    if self._closing:
+                        return
+                    if self._send_event:
+                        self._send_event({"type": "transcript", "text": text, "role": "user"})
+
+                    opened = await self._open_stream(text, stream_kwargs)
+                    if opened is None:
+                        if self._send_event:
+                            self._send_event({"type": "agent_cancelled"})
+                        return
+                    owned_stream, stream, first = opened
+
+                    await self._wait_for_user_to_finish(state)
+                    parts: list[str] = []
+                    await self.push_frame(LLMFullResponseStartFrame(), direction)
+                    state.started = True
+                    show_display()
+                    if first is not None:
+                        parts.append(first)
+                        await self.push_frame(TextFrame(text=first), direction)
+                        async for chunk in stream:
+                            parts.append(chunk)
+                            await self.push_frame(TextFrame(text=chunk), direction)
+                    show_display()
+                    state.finished = True
+                    await self.push_frame(LLMFullResponseEndFrame(), direction)
+
+                    reply = "".join(parts)
+                    _log.info("Agent reply: %s", reply)
+                    if self._send_event:
+                        self._send_event({"type": "agent_reply", "text": reply, "role": "assistant"})
+
+                except asyncio.CancelledError:
+                    _log.info("Agent inference task was cancelled due to interruption.")
                     if self._send_event:
                         self._send_event({"type": "agent_cancelled"})
-                    return
-                owned_stream, stream, first = opened
-
-                await self._wait_for_user_to_finish(state)
-                parts: list[str] = []
-                await self.push_frame(LLMFullResponseStartFrame(), direction)
-                state.started = True
-                if first is not None:
-                    parts.append(first)
-                    await self.push_frame(TextFrame(text=first), direction)
-                    async for chunk in stream:
-                        parts.append(chunk)
-                        await self.push_frame(TextFrame(text=chunk), direction)
-                state.finished = True
-                await self.push_frame(LLMFullResponseEndFrame(), direction)
-
-                reply = "".join(parts)
-                _log.info("Agent reply: %s", reply)
-                if self._send_event:
-                    self._send_event({"type": "agent_reply", "text": reply, "role": "assistant"})
-
-            except asyncio.CancelledError:
-                _log.info("Agent inference task was cancelled due to interruption.")
-                if self._send_event:
-                    self._send_event({"type": "agent_cancelled"})
-                if state.started:
-                    # LLMFullResponseStartFrame already went out — close the pair so
-                    # downstream aggregators (TTS sentence aggregator, etc.) don't sit
-                    # on a start with no matching end.
+                    if state.started:
+                        # LLMFullResponseStartFrame already went out — close the pair so
+                        # downstream aggregators (TTS sentence aggregator, etc.) don't sit
+                        # on a start with no matching end.
+                        await self.push_frame(LLMFullResponseEndFrame(), direction)
+                    raise
+                except Exception:
+                    _log.exception("Agent processing error")
+                    error_reply = "歹勢，我這馬頭腦有點仔打結，請你閣講一擺。"
+                    await self.push_frame(LLMFullResponseStartFrame(), direction)
+                    await self.push_frame(TextFrame(text=error_reply), direction)
                     await self.push_frame(LLMFullResponseEndFrame(), direction)
+                    if self._send_event:
+                        self._send_event({"type": "agent_reply", "text": error_reply, "role": "assistant"})
+            except BaseException as inference_error:
+                if owned_stream is not None:
+                    try:
+                        await self._response_streams.release(owned_stream)
+                    except BaseException as close_error:
+                        if isinstance(close_error, asyncio.CancelledError) and not self._response_streams.owns(owned_stream):
+                            raise
+                        raise BaseExceptionGroup(
+                            "Agent inference and response stream close both failed",
+                            [inference_error, close_error],
+                        ) from None
                 raise
-            except Exception:
-                _log.exception("Agent processing error")
-                error_reply = "歹勢，我這馬頭腦有點仔打結，請你閣講一擺。"
-                await self.push_frame(LLMFullResponseStartFrame(), direction)
-                await self.push_frame(TextFrame(text=error_reply), direction)
-                await self.push_frame(LLMFullResponseEndFrame(), direction)
-                if self._send_event:
-                    self._send_event({"type": "agent_reply", "text": error_reply, "role": "assistant"})
-        except BaseException as inference_error:
-            if owned_stream is not None:
-                try:
+            else:
+                if owned_stream is not None:
                     await self._response_streams.release(owned_stream)
-                except BaseException as close_error:
-                    if isinstance(close_error, asyncio.CancelledError) and not self._response_streams.owns(owned_stream):
-                        raise
-                    raise BaseExceptionGroup(
-                        "Agent inference and response stream close both failed",
-                        [inference_error, close_error],
-                    ) from None
-            raise
-        else:
-            if owned_stream is not None:
-                await self._response_streams.release(owned_stream)

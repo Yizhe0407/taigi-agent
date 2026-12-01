@@ -53,6 +53,7 @@ from datetime import UTC, datetime, timedelta
 import httpx
 
 from providers.bus import (
+    BusPosition,
     BusProvider,
     Direction,
     RouteAtStop,
@@ -77,6 +78,10 @@ _DEFAULT_ROUTE_INFO_TTL = 600.0
 _ROUTE_INFO_PARTIAL_TTL = 60.0  # short TTL when a StopOfRoute endpoint failed mid-fetch
 _DEFAULT_ROUTE_ESTIMATE_TTL = 30.0  # TDX updates ~30 s; 10 s caused 429 rate-limit hits
 _MAX_ROUTE_ESTIMATE_CACHE_ENTRIES = 256
+# A2 positions move every few seconds; an old one would park the bus at the wrong stop.
+_POSITIONS_TTL = 10.0
+_POSITIONS_MAX_STALE = 30.0
+_MAX_POSITIONS_CACHE_ENTRIES = 64
 _MIN_STOP_ROUTES_SWEEP = 32  # don't bother sweeping _stop_routes_by_stop below this size
 _DEFAULT_ETA_TTL = 60.0  # outlives two 25 s warmup ticks, so a tick that waits for a rate-limit slot still lands in time
 _MAX_RETRIES = 1  # retries on HTTP 429; Retry-After is 20-40 s so 3 retries = 60-120 s blocking
@@ -183,6 +188,14 @@ class TdxBusProvider(BusProvider):
             clock=clock,
             cache_name="TDX route estimate",
             record_hit=lambda hit: get_telemetry().record_cache_lookup(cache="tdx.route_estimate", hit=hit),
+        )
+        # sub_route_name → (fetched_at, positions)
+        self._positions_cache: OrderedDict[str, tuple[float, list[BusPosition]]] = OrderedDict()
+        self._positions_ttl_cache: TtlCache[str, list[BusPosition]] = TtlCache(
+            self._positions_cache,
+            clock=clock,
+            cache_name="TDX bus positions",
+            record_hit=lambda hit: get_telemetry().record_cache_lookup(cache="tdx.bus_positions", hit=hit),
         )
         # stop_name → (fetched_at, rows)
         self._eta_cache: dict[str, tuple[float, list[StopArrival]]] = {}
@@ -318,6 +331,29 @@ class TdxBusProvider(BusProvider):
             arrival_at=cls._norm_arrival_at(row, received_at),
         )
 
+    @classmethod
+    def _norm_position(cls, row: dict, route_name: str) -> BusPosition | None:
+        plate = cls._norm_plate(row.get("PlateNumb"))
+        sequence = row.get("StopSequence")
+        if plate is None or not isinstance(sequence, int) or row.get("DutyStatus") == 2:
+            return None
+        seen_at = None
+        raw = row.get("GPSTime")
+        if isinstance(raw, str):
+            try:
+                seen_at = datetime.fromisoformat(raw)
+            except ValueError:
+                seen_at = None
+        return BusPosition(
+            route_name=route_name,
+            direction=Direction(row.get("Direction", 0)),
+            vehicle_id=plate,
+            sequence=sequence,
+            stop_name=_zh(row.get("StopName")),
+            arriving=row.get("A2EventType") == 1,
+            seen_at=seen_at,
+        )
+
     # ── BusProvider ───────────────────────────────────────────────────────────
 
     async def fetch_routes_at_stop(self, stop_name: str) -> list[RouteAtStop]:
@@ -384,6 +420,43 @@ class TdxBusProvider(BusProvider):
 
     async def load_route_info(self, stop_name: str) -> dict[str, RouteInfo]:
         return (await self._load_stop_routes(stop_name)).route_info
+
+    async def fetch_bus_positions(self, route_name: str) -> list[BusPosition]:
+        """Running vehicles of ``route_name`` from TDX A2 (RealTimeNearStop)."""
+
+        async def _fetch() -> list[BusPosition]:
+            scope = "InterCity" if _is_intercity(route_name) else f"City/{_CITY}"
+            raw = await self._get(
+                f"{_BASE}/RealTimeNearStop/{scope}",
+                {"$filter": f"SubRouteName/Zh_tw eq '{_odata_escape(route_name)}'"},
+            )
+            latest: dict[str, BusPosition] = {}
+            for row in raw:
+                position = self._norm_position(row, route_name)
+                if position is None:
+                    continue
+                kept = latest.get(position.vehicle_id)
+                if kept is None or (position.seen_at and kept.seen_at and position.seen_at > kept.seen_at):
+                    latest[position.vehicle_id] = position
+            return list(latest.values())
+
+        def _touch(key: str) -> None:
+            self._positions_cache.move_to_end(key)
+
+        def _store(key: str, _rows: list[BusPosition]) -> None:
+            self._positions_cache.move_to_end(key)
+            while len(self._positions_cache) > _MAX_POSITIONS_CACHE_ENTRIES:
+                self._positions_cache.popitem(last=False)
+
+        rows = await self._positions_ttl_cache.get_or_fetch(
+            route_name,
+            _fetch,
+            ttl=_POSITIONS_TTL,
+            stale_ttl=_POSITIONS_TTL + _POSITIONS_MAX_STALE,
+            on_hit=_touch,
+            on_store=_store,
+        )
+        return list(rows)
 
     async def _load_stop_routes(self, stop_name: str) -> _StopRoutes:
         cached = self._stop_routes_by_stop.get(stop_name)

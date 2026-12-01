@@ -112,6 +112,23 @@ class RouteStopEstimate:
         return _seconds_until(self.arrival_at, self.eta_seconds, now)
 
 
+@dataclass(frozen=True, slots=True)
+class BusPosition:
+    """Where one running vehicle of a route is, by stop sequence.
+
+    ``arriving`` is True while the bus is pulling in to (or standing at)
+    ``sequence``, False once it has left it for the next stop.
+    """
+
+    route_name: str
+    direction: Direction
+    vehicle_id: str
+    sequence: int
+    stop_name: str
+    arriving: bool
+    seen_at: datetime | None = None
+
+
 class BusProvider(Protocol):
     """Provider-neutral read-only view of a bus network."""
 
@@ -129,4 +146,8 @@ class BusProvider(Protocol):
 
     async def load_route_info(self, stop_name: str) -> dict[str, RouteInfo]:
         """Return route metadata keyed by route name."""
+        ...
+
+    async def fetch_bus_positions(self, route_name: str) -> list[BusPosition] | None:
+        """Return the route's running vehicles; ``None`` means the provider was unavailable."""
         ...

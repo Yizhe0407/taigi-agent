@@ -173,3 +173,29 @@ def test_unknown_bus_provider_is_rejected(monkeypatch):
     with pytest.raises(ValueError, match="nope"):
         departures_provider.get_provider()
     departures_provider.reset_provider()
+
+
+def test_positions_follow_the_timetable():
+    positions = asyncio.run(_at("06:07").fetch_bus_positions("A1"))
+    by_direction = {(p.direction, p.vehicle_id): (p.sequence, p.stop_name, p.arriving) for p in positions}
+    assert by_direction == {
+        (Direction.OUTBOUND, "FAKE-A1-0600"): (2, "乙", False),
+        (Direction.INBOUND, "FAKE-A1-0600"): (2, "乙", False),
+    }
+
+
+def test_position_is_arriving_just_after_reaching_a_stop():
+    (position,) = [p for p in asyncio.run(_at("06:05").fetch_bus_positions("A1")) if p.direction == Direction.OUTBOUND]
+    assert (position.sequence, position.arriving) == (2, True)
+
+
+def test_position_vehicle_matches_the_eta_vehicle():
+    provider = _at("06:07")
+    eta = _row(provider, "丙", "A1")
+    (position,) = [p for p in asyncio.run(provider.fetch_bus_positions("A1")) if p.direction == Direction.OUTBOUND]
+    assert position.vehicle_id == eta.vehicle_id
+
+
+def test_no_positions_outside_service():
+    assert asyncio.run(_at("05:00").fetch_bus_positions("A1")) == []
+    assert asyncio.run(_at("06:07").fetch_bus_positions("nope")) == []
