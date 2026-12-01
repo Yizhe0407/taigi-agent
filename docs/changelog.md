@@ -50,6 +50,10 @@
 
 「我要去虎尾」原本會逐條查詢本站 31 條路線，在 TDX 免費方案的限流下觸發 429，之後還依 TDX 要求等待 20～40 秒才重試，整題需要 119 秒。改成先用靜態站序篩選路線、所有請求共用限速器後，同一題降到 0.07 秒，429 錯誤不再出現。
 
+### 閒聊只選類別
+
+閒聊、道謝、抱怨、聽不清楚原本走 `respond_directly(message, intent)`：帶了 `intent` 時系統會換成固定句，但模型每次仍先寫一段 20～40 token 的 `message`，在 Mac 上每秒只生成約 26～37 token，這段話白等 1 秒左右。改成獨立工具 `respond_social(intent)`，schema 裡沒有 `message` 欄位可寫；`respond_directly` 只留給重講上一句。實測閒聊輪輸出從 40～63 token 降到 26 token，整輪從 1.7～2.4 秒降到 0.9～1.2 秒，3/3 選對工具。
+
 ### 對話截斷與 prompt cache
 
 對話歷史原本上限 5 輪，超過就每輪砍掉最舊的一輪。`mlx_lm.server` 的 prompt cache 只能沿用跟上次一模一樣的開頭，每輪砍一輪等於每輪改掉開頭：一段 38 輪的語音對話裡 32 輪觸發截斷，cache 只命中 system prompt 與工具定義（2641 token），歷史的 450～900 token 每輪重算，約 500 token 時首 token 從 0.13 秒變 0.47 秒。

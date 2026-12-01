@@ -75,13 +75,14 @@ def test_numbers_the_user_said_may_be_echoed():
     assert check_reply([], "這邊沒有7126可以搭喔。", context("查無路線", user="7126會來嗎")) is None
 
 
-def test_respond_directly_cannot_vouch_for_its_own_message():
+@pytest.mark.parametrize("name", ["respond_directly", "respond_social"])
+def test_direct_reply_tools_cannot_vouch_for_their_own_message(name):
     messages = [
         {"role": "user", "content": "今天好熱"},
         {
             "role": "assistant",
             "content": None,
-            "tool_calls": [{"id": "d1", "type": "function", "function": {"name": "respond_directly", "arguments": "{}"}}],
+            "tool_calls": [{"id": "d1", "type": "function", "function": {"name": name, "arguments": "{}"}}],
         },
         {"role": "tool", "tool_call_id": "d1", "content": "下一班約五分鐘後到。"},
     ]

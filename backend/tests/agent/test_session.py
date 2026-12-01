@@ -715,3 +715,19 @@ def test_failed_router_tool_falls_back_to_the_llm():
 
     assert asyncio.run(session.respond("還有別台嗎")) == "7700約九分鐘後到這站。"
     assert [m["role"] for m in session.messages[4:]] == ["user", "assistant"]
+
+
+def test_respond_social_short_circuits_without_a_second_llm_call():
+    async def respond_social_handler(intent):
+        return "不會啦，路上小心喔。"
+
+    session = make_session(
+        [llm_response(assistant_message(tool_calls=[tool_call("respond_social", '{"intent": "thanks"}', "c1")]))],
+        tool_handlers={"respond_social": respond_social_handler},
+    )
+
+    reply = asyncio.run(session.respond("謝謝"))
+
+    assert reply == "不會啦，路上小心喔。"
+    assert len(session.client.chat.completions.calls) == 1
+    assert session.messages[-1] == {"role": "assistant", "content": "不會啦，路上小心喔。"}

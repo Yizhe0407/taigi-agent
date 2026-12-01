@@ -70,3 +70,9 @@ def test_router_names_the_follow_up_tool_only_after_a_query():
 
     fresh = router.classify("還有別台嗎", ConvState(), [])
     assert fresh.intent == Intent.UNKNOWN and fresh.fallback_to_llm
+
+
+def test_social_tool_turns_in_between_are_skipped():
+    messages = asked("get_arrivals_here", {"route": "201"}, "201約五分鐘後到這站。")
+    messages += asked("respond_social", {"intent": "thanks"}, "不會啦，路上小心喔。", "c2")
+    assert follow_up_args(messages) == {"destination": None, "said": ["201"]}

@@ -47,6 +47,9 @@ class ReplyGuard(Protocol):
     def fallback(self, reason: str) -> str: ...
 
 
+_DIRECT_REPLY_TOOLS = {"respond_directly", "respond_social"}
+
+
 def _find_direct_response(tool_calls: list[ToolCall], tool_results: list[ToolCallResult]) -> str | None:
     """Return the respond_directly message, but only if it's the sole call this round.
 
@@ -59,7 +62,7 @@ def _find_direct_response(tool_calls: list[ToolCall], tool_results: list[ToolCal
     if len(tool_calls) != 1:
         return None
     call, result = tool_calls[0], tool_results[0]
-    if call.function.name != "respond_directly":
+    if call.function.name not in _DIRECT_REPLY_TOOLS:
         return None
     # A handler exception or dispatch failure (bad JSON args, missing handler)
     # must never become the final reply; `is_error` is tool_dispatch's

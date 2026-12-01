@@ -27,6 +27,7 @@ FOLLOW_UP_RE = re.compile(r"(別|其他|另外)(的|一)?(台|班|輛|路|條|�
 # A place in the sentence makes it a new query (「別條路線會到虎尾嗎」), not a follow-up.
 NEW_PLACE_RE = re.compile(r"[去到停往]")
 FOLLOW_UP_TOOL = "get_other_arrivals"
+DIRECT_REPLY_TOOLS = {"respond_directly", "respond_social"}
 _QUERY_TOOLS = {"get_arrivals_here", "get_arrivals_to_destination", "get_stop_arrival_statuses_here", FOLLOW_UP_TOOL}
 _TIME_RE = re.compile(r"\d{1,2}:\d{2}|\d+\s*分鐘")
 _ROUTE_RE = re.compile(r"(?<![A-Za-z0-9])[A-Za-z]?\d{2,4}[A-Za-z]?(?![A-Za-z0-9])")
@@ -45,7 +46,7 @@ def follow_up_args(messages: list[dict]) -> dict | None:
             continue
         for call in reversed(msg.get("tool_calls") or []):
             name = call["function"]["name"]
-            if name == "respond_directly":
+            if name in DIRECT_REPLY_TOOLS:
                 continue
             if name not in _QUERY_TOOLS:
                 return None

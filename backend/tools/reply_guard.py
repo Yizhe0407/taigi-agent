@@ -8,7 +8,7 @@ sentence is checked in code before TTS speaks it.
 
 import re
 
-from tools.intent_rules import pick_direct_response
+from tools.intent_rules import DIRECT_REPLY_TOOLS, pick_direct_response
 
 MAX_SENTENCES = 2
 UNSURE_REPLY = "歹勢，這個我不確定，麻煩再問一次。"
@@ -57,11 +57,11 @@ def _fact_texts(messages: list[dict]) -> tuple[str, str]:
     """(tool calls and results, user turns) the reply may draw on.
 
     Call arguments count because a result can omit what was asked: querying
-    route 201 returns only 「往斗六：末班駛離」. respond_directly is left out,
-    since its result is the model's own message echoed back.
+    route 201 returns only 「往斗六：末班駛離」. respond_directly and respond_social are
+    left out, since their results are the model's own words or a canned line.
     """
     calls = [
-        call for msg in messages if msg.get("role") == "assistant" for call in msg.get("tool_calls") or [] if call["function"]["name"] != "respond_directly"
+        call for msg in messages if msg.get("role") == "assistant" for call in msg.get("tool_calls") or [] if call["function"]["name"] not in DIRECT_REPLY_TOOLS
     ]
     real_ids = {call["id"] for call in calls}
     tool = [call["function"]["arguments"] for call in calls]
