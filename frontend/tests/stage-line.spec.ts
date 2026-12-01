@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest"
 import type { RouteStopDetail } from "@/features/departures/types"
 import { stageLine, type StageRow } from "@/features/departures/utils/stage-line"
 
-const names = ["起站", "斗六國小", "中站", "斗六火車站", "大學路", "後站", "雲科大", "終點"]
+const names = ["起站", "國小", "市場", "醫院", "公所", "中站", "斗六火車站", "大學路", "後站", "雲林溪", "分院", "稅務局", "雲科大", "終點"]
 const stops: RouteStopDetail[] = names.map((name, i) => ({
   seq: i + 1,
   name,
@@ -11,7 +11,7 @@ const stops: RouteStopDetail[] = names.map((name, i) => ({
   statusText: "",
   minutes: i * 3,
   scheduledTime: null,
-  carId: i >= 2 ? "OURS" : null,
+  carId: i >= 1 ? "OURS" : null,
 }))
 
 function bus(seq: number, arriving: boolean, vehicleId = "OURS") {
@@ -19,95 +19,111 @@ function bus(seq: number, arriving: boolean, vehicleId = "OURS") {
 }
 
 function text(rows: StageRow[]): string[] {
-  return rows.map((row) => (row.kind === "gap" ? `⋮${row.count}` : row.tone === "stop" ? row.name : `${row.name}:${row.tone}`))
+  return rows.map((row) => {
+    if (row.kind === "gap") return `⋮${row.count}`
+    if (row.kind === "upstream") return `↑${row.note}`
+    if (row.before !== null) return `${row.name}:${row.before}`
+    return row.tone === "stop" ? row.name : `${row.name}:${row.tone}`
+  })
 }
 
-describe("stageLine", () => {
-  it("names every stop from the approaching bus through this stop to the destination", () => {
-    const line = stageLine(stops, [bus(2, false)], "雲科大", true, 10)!
-    expect(text(line.rows)).toEqual(["斗六國小", "中站", "斗六火車站:here", "大學路", "後站", "雲科大:dest"])
-    expect(line.bus).toBe(0.5)
-    expect(line.hereRow).toBe(2)
-    expect(line.vehicle).toBe("OURS")
-    expect(line.progress).toBe("車子剛開過 斗六國小，再 2 站到這裡")
-    expect(line.onward).toBe("繼續開往 終點")
-    expect(line.ride).toEqual({ name: "雲科大", stops: 3, minutes: 18 })
-  })
-
-  it("folds the stops farthest from this stop when the column is short", () => {
-    const line = stageLine(stops, [bus(1, true)], "終點", true, 7)!
-    expect(text(line.rows)).toEqual(["起站", "斗六國小", "中站", "斗六火車站:here", "大學路", "⋮2", "終點:dest"])
-    const short = stageLine(stops, [bus(1, true)], "終點", true, 5)!
-    expect(text(short.rows)).toEqual(["起站", "⋮2", "斗六火車站:here", "⋮3", "終點:dest"])
-    expect(line.bus).toBe(0)
+describe("stageLine for an arrivals question", () => {
+  it("keeps the four stops before this one in fixed slots, this stop last", () => {
+    const line = stageLine(stops, [bus(4, false)], "稅務局", true)!
+    expect(text(line.rows)).toEqual(["↑", "市場:4", "醫院:3", "公所:2", "中站:1", "斗六火車站:here"])
     expect(line.onward).toBeNull()
   })
 
-  it("keeps the stops nearest this stop, the road ahead first", () => {
-    const line = stageLine(stops, [bus(1, true)], null, true, 5)!
-    expect(text(line.rows)).toEqual(["起站", "⋮2", "斗六火車站:here", "大學路", "⋮2"])
-  })
-
-  it("draws the bus this stop's estimate names, not the nearest one", () => {
-    const line = stageLine(stops, [bus(1, true, "PARKED"), bus(2, false), bus(3, true, "OTHER")], "雲科大", true, 10)!
-    expect(line.progress).toBe("車子剛開過 斗六國小，再 2 站到這裡")
+  it("puts a bus that left a slot between that slot and the next", () => {
+    const line = stageLine(stops, [bus(4, false)], "稅務局", true)!
+    expect(line.bus).toBe(2.5)
+    expect(line.progress).toBe("車子剛開過 醫院，再 3 站到這裡")
     expect(line.vehicle).toBe("OURS")
-    expect(text(line.rows)[0]).toBe("斗六國小")
   })
 
-  it("draws no bus when this stop's estimate names none", () => {
-    const waiting = stops.map((stop) => ({ ...stop, carId: null }))
-    const line = stageLine(waiting, [bus(1, false, "PARKED")], "雲科大", true, 10)!
-    expect(line.bus).toBeNull()
-    expect(line.vehicle).toBeNull()
-    expect(line.progress).toBe("")
-    expect(text(line.rows)[0]).toBe("斗六火車站:here")
+  it("puts a bus pulling in on its slot", () => {
+    expect(stageLine(stops, [bus(6, true)], null, true)!.bus).toBe(4)
   })
 
-  it("draws no bus when the named bus is already past this stop", () => {
-    const line = stageLine(stops, [bus(5, false)], "雲科大", true, 10)!
-    expect(line.bus).toBeNull()
-    expect(line.progress).toBe("")
+  it("tells a bus beyond the slots on the upstream row", () => {
+    const line = stageLine(stops, [bus(2, true)], null, true)!
+    expect(line.bus).toBe(0)
+    expect(text(line.rows)[0]).toBe("↑車子在 國小")
+    expect(line.progress).toBe("車子在 國小，再 5 站到這裡")
+  })
+
+  it("draws a bus that just left the stop before the first slot already past the upstream row", () => {
+    const line = stageLine(stops, [bus(2, false)], null, true)!
+    expect(line.bus).toBe(0.5)
+    expect(text(line.rows)[0]).toBe("↑剛開過 國小")
+  })
+
+  it("draws fewer slots and no upstream row near the start of the route", () => {
+    const near = stops.map((s) => ({ ...s, isCurrentStop: s.name === "市場" }))
+    const line = stageLine(near, [bus(1, false)], null, true)!
+    expect(text(line.rows)).toEqual(["起站:2", "國小:1", "市場:here"])
+    expect(line.bus).toBe(0.5)
   })
 
   it("says the bus is pulling in when it is at this stop", () => {
-    const line = stageLine(stops, [bus(4, true)], "雲科大", true, 10)!
+    const line = stageLine(stops, [bus(7, true)], null, true)!
     expect(line.progress).toBe("車子正在進站")
-    expect(line.bus).toBe(0)
-    expect(text(line.rows)[0]).toBe("斗六火車站:here")
+    expect(line.bus).toBe(5)
+  })
+
+  it("draws the bus this stop's estimate names, not the nearest one", () => {
+    const line = stageLine(stops, [bus(1, true, "PARKED"), bus(4, false), bus(6, true, "OTHER")], null, true)!
+    expect(line.vehicle).toBe("OURS")
+    expect(line.bus).toBe(2.5)
+  })
+
+  it("draws no bus when this stop's estimate names none or the bus is past", () => {
+    const waiting = stops.map((s) => ({ ...s, carId: null }))
+    expect(stageLine(waiting, [bus(4, false, "PARKED")], null, true)!.bus).toBeNull()
+    const past = stageLine(stops, [bus(8, false)], null, true)!
+    expect(past.bus).toBeNull()
+    expect(past.progress).toBe("")
+    expect(text(past.rows)[0]).toBe("↑")
   })
 
   it("separates unknown positions from no bus on the road", () => {
-    expect(stageLine(stops, null, "雲科大", true, 10)!.progress).toBe("車輛位置暫時查不到")
-    const none = stageLine(stops, [], "雲科大", true, 10)!
+    expect(stageLine(stops, null, null, true)!.progress).toBe("車輛位置暫時查不到")
+    const none = stageLine(stops, [], null, true)!
     expect(none.progress).toBe("")
     expect(none.bus).toBeNull()
-    expect(text(none.rows)[0]).toBe("斗六火車站:here")
-  })
-
-  it("draws only the road ahead for a route question", () => {
-    const line = stageLine(stops, [bus(2, false)], "雲科大", false, 10)!
-    expect(text(line.rows)).toEqual(["斗六火車站:here", "大學路", "後站", "雲科大:dest"])
-    expect(line.bus).toBeNull()
   })
 
   it("gives the arrival time only when the destination's estimate names this bus", () => {
-    const other = stops.map((stop) => (stop.name === "雲科大" ? { ...stop, carId: "OTHER" } : stop))
-    expect(stageLine(other, [bus(2, false)], "雲科大", true, 10)!.ride).toEqual({ name: "雲科大", stops: 3, minutes: null })
-    expect(stageLine(stops, null, "雲科大", true, 10)!.ride!.minutes).toBeNull()
-    expect(stageLine(stops, [], null, true, 10)!.ride).toBeNull()
+    expect(stageLine(stops, [bus(4, false)], "稅務局", true)!.ride).toEqual({ name: "稅務局", stops: 5, minutes: 33 })
+    const other = stops.map((s) => (s.name === "稅務局" ? { ...s, carId: "OTHER" } : s))
+    expect(stageLine(other, [bus(4, false)], "稅務局", true)!.ride!.minutes).toBeNull()
+    expect(stageLine(stops, null, "稅務局", true)!.ride!.minutes).toBeNull()
+    expect(stageLine(stops, [], null, true)!.ride).toBeNull()
+  })
+})
+
+describe("stageLine for a route question", () => {
+  it("draws this stop to the destination, folding the middle", () => {
+    const line = stageLine(stops, [bus(4, false)], "雲科大", false)!
+    expect(text(line.rows)).toEqual(["斗六火車站:here", "大學路", "後站", "雲林溪", "⋮2", "雲科大:dest"])
+    expect(line.bus).toBeNull()
+    expect(line.onward).toBeNull()
   })
 
-  it("has nowhere onward when this stop is the terminal", () => {
-    const ending = stops.slice(0, 4)
-    expect(stageLine(ending, [], null, true, 10)!.onward).toBeNull()
+  it("names every stop when the ride is short", () => {
+    const line = stageLine(stops, [], "雲林溪", false)!
+    expect(text(line.rows)).toEqual(["斗六火車站:here", "大學路", "後站", "雲林溪:dest"])
   })
 
   it("never draws the terminal as a stop when no destination was asked", () => {
-    const line = stageLine(stops, [], null, true, 10)!
-    expect(text(line.rows)).toEqual(["斗六火車站:here", "大學路", "後站", "雲科大"])
+    const line = stageLine(stops, [], null, false)!
+    expect(text(line.rows)).toEqual(["斗六火車站:here", "大學路", "後站", "雲林溪", "⋮3"])
     expect(line.onward).toBe("開往 終點")
-    expect(line.ride).toBeNull()
-    expect(line.vehicle).toBeNull()
+  })
+
+  it("has nowhere onward when this stop is the terminal", () => {
+    const ending = stops.slice(0, 7)
+    expect(text(stageLine(ending, [], null, false)!.rows)).toEqual(["斗六火車站:here"])
+    expect(stageLine(ending, [], null, false)!.onward).toBeNull()
   })
 })

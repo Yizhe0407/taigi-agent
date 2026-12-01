@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { Bus, ChevronRight } from "@lucide/vue"
-import { computed, onBeforeUnmount, onMounted, ref, toRef } from "vue"
+import { computed, toRef } from "vue"
 
 import { useDepartureRouteDetail } from "../composables/useDepartureRouteDetail"
 import type { StageChip } from "../composables/useStage"
@@ -24,20 +24,8 @@ const props = defineProps<{
 
 defineEmits<{ select: [] }>()
 
-// One stop per row; the column fits as many rows as its height allows, less
-// one for the onward line.
-const ROW_PX = 56
-
-const track = ref<HTMLElement | null>(null)
-const maxRows = ref(0)
-let observer: ResizeObserver | null = null
-onMounted(() => {
-  observer = new ResizeObserver(([entry]) => {
-    maxRows.value = Math.floor(entry.contentRect.height / ROW_PX) - 1
-  })
-  if (track.value) observer.observe(track.value)
-})
-onBeforeUnmount(() => observer?.disconnect())
+// Rows share the column's height, up to this tall each.
+const ROW_MAX_PX = 96
 
 const { directions, updatedAt } = useDepartureRouteDetail(toRef(() => props.chip.route))
 
@@ -45,8 +33,8 @@ const direction = computed(() => directions.value.find((d) => d.goBack === props
 const heading = computed(() => splitDirectionLabel(direction.value?.label ?? props.status?.direction ?? ""))
 const withBus = computed(() => props.chip.kind === "arrivals")
 const line = computed(() =>
-  direction.value && maxRows.value > 0
-    ? stageLine(direction.value.stops, direction.value.buses, props.chip.destination, withBus.value, maxRows.value)
+  direction.value
+    ? stageLine(direction.value.stops, direction.value.buses, props.chip.destination, withBus.value)
     : null,
 )
 
@@ -72,7 +60,7 @@ const ride = computed(() => {
 // The same drawing as the route detail's stop timeline: a rail and rings in
 // the route's colour, this stop in the kiosk accent.
 function rail(l: StageLine, k: number): string {
-  const folded = l.rows[k].kind === "gap" || l.rows[k + 1].kind === "gap"
+  const folded = l.rows[k].kind !== "stop" || l.rows[k + 1].kind !== "stop"
   return folded ? `border-l-[3px] border-dotted ${props.color.borderClass}` : `w-[3px] rounded ${props.color.bgClass}`
 }
 
@@ -130,16 +118,24 @@ function node(tone: "stop" | "here" | "dest"): string {
       </div>
     </div>
 
-    <div ref="track" class="min-w-0 min-h-0 flex flex-col justify-center">
-      <div v-if="line" class="relative">
+    <div v-if="line" class="min-w-0 min-h-0 flex flex-col justify-center">
+      <div
+        class="relative flex-1 min-h-0 grid"
+        :style="{
+          gridTemplateRows: `repeat(${line.rows.length}, minmax(0, 1fr))`,
+          maxHeight: `${line.rows.length * ROW_MAX_PX}px`,
+        }"
+      >
         <div
           v-for="(row, i) in line.rows"
           :key="i"
           class="grid grid-cols-[40px_minmax(0,1fr)] gap-3"
-          :style="{ height: `${ROW_PX}px` }"
         >
           <div class="grid grid-rows-[1fr_auto_1fr] justify-items-center">
-            <div class="h-full" :class="i > 0 ? rail(line, i - 1) : ''" />
+            <div
+              class="h-full"
+              :class="i > 0 ? rail(line, i - 1) : row.kind === 'upstream' ? `border-l-[3px] border-dotted ${color.borderClass}` : ''"
+            />
             <span v-if="row.kind === 'stop'" class="rounded-full border-[3px]" :class="node(row.tone)" />
             <span v-else />
             <div
@@ -168,18 +164,11 @@ function node(tone: "stop" | "here" | "dest"): string {
                 v-else-if="row.tone === 'dest'"
                 class="shrink-0 text-xs font-bold text-white bg-kiosk-ink px-2.5 py-[3px] rounded-full tracking-[0.05em]"
               >下車</span>
+              <span v-else-if="row.before !== null" class="shrink-0 text-base font-medium text-kiosk-muted">{{ row.before }} 站前</span>
             </template>
-            <span v-else class="text-base font-medium text-kiosk-muted">經過 {{ row.count }} 站</span>
+            <span v-else-if="row.kind === 'gap'" class="text-base font-medium text-kiosk-muted">經過 {{ row.count }} 站</span>
+            <span v-else class="text-lg font-bold text-kiosk-ink truncate">{{ row.note }}</span>
           </div>
-        </div>
-
-        <div
-          v-if="line.onward"
-          class="grid grid-cols-[40px_minmax(0,1fr)] gap-3"
-          :style="{ height: `${ROW_PX}px` }"
-        >
-          <span />
-          <span class="text-base font-medium text-kiosk-muted pt-1">{{ line.onward }}</span>
         </div>
 
         <Transition name="bus-in" appear>
@@ -187,12 +176,14 @@ function node(tone: "stop" | "here" | "dest"): string {
             v-if="line.bus !== null && !faded"
             class="stage-bus absolute left-5 -translate-x-1/2 -translate-y-1/2 w-9 h-9 rounded-full border-2 bg-white inline-flex items-center justify-center"
             :class="[color.borderClass, color.textClass]"
-            :style="{ top: `${(line.bus + 0.5) * ROW_PX}px` }"
+            :style="{ top: `${((line.bus + 0.5) / line.rows.length) * 100}%` }"
           >
             <Bus class="size-5" :stroke-width="2.4" />
           </span>
         </Transition>
       </div>
+
+      <span v-if="line.onward" class="pl-[52px] pt-2 text-base font-medium text-kiosk-muted">{{ line.onward }}</span>
     </div>
   </button>
 </template>
