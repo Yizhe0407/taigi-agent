@@ -89,6 +89,13 @@ def publish(display: Display) -> None:
         sink.display = _merge(sink.display, display)
 
 
+def withdraw() -> None:
+    """Show nothing for this turn: the reply refused to talk about what the tools found."""
+    sink = _sink.get()
+    if sink is not None:
+        sink.display = None
+
+
 def _merge(current: Display | None, new: Display) -> Display:
     """Several lookups in one turn (parallel calls, extra rounds) share one screen."""
     if current is None or _RANK[new.kind] > _RANK[current.kind]:

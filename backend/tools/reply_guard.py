@@ -8,6 +8,7 @@ sentence is checked in code before TTS speaks it.
 
 import re
 
+from services.departures.display import withdraw
 from tools.intent_rules import DIRECT_REPLY_TOOLS, pick_direct_response
 
 MAX_SENTENCES = 2
@@ -19,6 +20,7 @@ _QUESTION_END_RE = re.compile(r"嗎[。！!]?$")
 _CN_DIGITS = {"零": 0, "〇": 0, "一": 1, "二": 2, "兩": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
 _MINUTES_RE = re.compile(r"(\d+|[零〇一二兩三四五六七八九十百]+)\s*分鐘")
 _CLOCK_RE = re.compile(r"(\d{1,2}):(\d{2})")
+_SPOKEN_CLOCK_RE = re.compile(r"(\d{1,2}|[零〇一二兩三四五六七八九十]+)點(?:(\d{1,2}|[零〇一二三四五六七八九十]+)分(?!鐘))?")
 _DIGITS_RE = re.compile(r"\d+")
 
 
@@ -36,20 +38,28 @@ def _cn_to_int(text: str) -> int:
     return total + digit
 
 
+def _number(raw: str) -> int:
+    return int(raw) if raw.isdigit() else _cn_to_int(raw)
+
+
 def _times(text: str) -> set[str]:
-    """Minute counts and clock times, normalized so 「五分鐘」 matches 「5 分鐘」."""
+    """Minute counts and clock times, normalized so 「五分鐘」 matches 「5 分鐘」 and 「17點50分」 matches 「17:50」."""
     found = set()
     for m in _MINUTES_RE.finditer(text):
-        raw = m.group(1)
-        found.add(f"{int(raw) if raw.isdigit() else _cn_to_int(raw)}分鐘")
+        found.add(f"{_number(m.group(1))}分鐘")
     for m in _CLOCK_RE.finditer(text):
         found.add(f"{int(m.group(1))}:{m.group(2)}")
+    for m in _SPOKEN_CLOCK_RE.finditer(text):
+        if m.group(2) is None and not m.group(1).isdigit():
+            continue  # 「快一點」 is not one o'clock
+        hour, minute = (_number(g) for g in (m.group(1), m.group(2) or "0"))
+        found.add(f"{hour}:{minute:02d}")
     return found
 
 
 def _other_numbers(text: str) -> set[str]:
     """Digit runs that are not part of a time (route numbers, counts)."""
-    text = _CLOCK_RE.sub(" ", _MINUTES_RE.sub(" ", text))
+    text = _SPOKEN_CLOCK_RE.sub(" ", _CLOCK_RE.sub(" ", _MINUTES_RE.sub(" ", text)))
     return set(_DIGITS_RE.findall(text))
 
 
@@ -101,6 +111,8 @@ class ReplyGuard:
         """What to say instead when the first sentence was blocked.
 
         A blocked question means the model wanted the user to clarify, so ask
-        them to say it again rather than claim the data is uncertain.
+        them to say it again rather than claim the data is uncertain. Nothing
+        about the buses the tools found gets said, so the screen drops them too.
         """
+        withdraw()
         return pick_direct_response("unclear", UNSURE_REPLY) if reason == "question" else UNSURE_REPLY

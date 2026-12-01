@@ -493,8 +493,9 @@ class AgentSession:
                     entry["content"] = "".join(gate.spoken)
                 else:
                     entry["content"] = normalize_llm_output(entry["content"] or "")
-                if not tool_calls and not entry["content"] and gate.fallback():
-                    entry["content"] = gate.fallback()
+                fallback = gate.fallback() if not tool_calls and not entry["content"] else None
+                if fallback:
+                    entry["content"] = fallback
                     yield ("chunk", entry["content"])
                 elif not tool_calls and not entry["content"]:
                     log_diagnostic("warn", "LLM 未回傳文字也未呼叫工具，改用固定回覆")

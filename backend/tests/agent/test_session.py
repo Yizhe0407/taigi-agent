@@ -6,6 +6,7 @@ from agent.error import summarize_error
 from agent.router import Intent
 from agent.session import AgentSession
 from async_lifecycle import AsyncResourceOwner
+from services.departures.display import Card, Display, collect_display, publish
 from tools.intent_rules import DIRECT_RESPONSE_POOL
 from tools.reply_guard import ReplyGuard
 
@@ -624,6 +625,32 @@ def test_reply_guard_falls_back_when_nothing_is_speakable():
     assert session.messages[-1]["content"] == reply
 
 
+def _shown_after(reply):
+    async def bus_handler():
+        publish(Display("arrivals", cards=(Card("201", 0),)))
+        return "201 往斗六：約十二分鐘後到這站"
+
+    session = make_session(
+        [
+            llm_response(assistant_message(tool_calls=[tool_call("bus", "{}", "c1")])),
+            llm_response(assistant_message(reply)),
+        ],
+        tool_handlers={"bus": bus_handler},
+        reply_guard=ReplyGuard(),
+    )
+    with collect_display() as sink:
+        asyncio.run(session.respond("201幾分鐘到"))
+    return sink.display
+
+
+def test_a_blocked_reply_takes_back_what_the_screen_would_show():
+    assert _shown_after("約五分鐘後到這站。") is None
+
+
+def test_a_spoken_reply_keeps_what_the_screen_shows():
+    assert _shown_after("201約十二分鐘後到。") == Display("arrivals", cards=(Card("201", 0),))
+
+
 def test_reply_guard_never_speaks_the_head_of_a_blocked_sentence():
     # Long enough that the normalizer cuts at 「，」 before the question arrives.
     session = _bus_then_reply("斗六火車站這邊有很多很多條公車路線都會停靠，要去哪一站呢？")
@@ -719,7 +746,7 @@ def test_failed_router_tool_falls_back_to_the_llm():
 
 def test_respond_social_short_circuits_without_a_second_llm_call():
     async def respond_social_handler(intent):
-        return "不會啦，路上小心喔。"
+        return "不會啦，慢走喔。"
 
     session = make_session(
         [llm_response(assistant_message(tool_calls=[tool_call("respond_social", '{"intent": "thanks"}', "c1")]))],
@@ -728,6 +755,6 @@ def test_respond_social_short_circuits_without_a_second_llm_call():
 
     reply = asyncio.run(session.respond("謝謝"))
 
-    assert reply == "不會啦，路上小心喔。"
+    assert reply == "不會啦，慢走喔。"
     assert len(session.client.chat.completions.calls) == 1
-    assert session.messages[-1] == {"role": "assistant", "content": "不會啦，路上小心喔。"}
+    assert session.messages[-1] == {"role": "assistant", "content": "不會啦，慢走喔。"}

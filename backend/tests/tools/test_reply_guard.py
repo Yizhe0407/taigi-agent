@@ -27,6 +27,9 @@ def context(tool_text, user="201幾分鐘到"):
         "搭201約十二分鐘後就到這站。",
         "約12分鐘後到喔。",
         "預計09:58到斗六，車程大約二十三分鐘。",
+        "預計9點58分到斗六。",
+        "預計九點五十八分到斗六。",
+        "車快到了，動作快一點喔。",
         "即將到站囉，準備一下。",
         "今天的班次都已經走了喔。",
         "我也沒辦法呢。",
@@ -98,3 +101,9 @@ def test_blocked_question_falls_back_to_asking_again():
     guard = ReplyGuard()
     assert guard.fallback("question") in DIRECT_RESPONSE_POOL["unclear"]
     assert guard.fallback("unknown_time") == UNSURE_REPLY
+
+
+def test_a_clock_said_as_hours_and_minutes_matches_the_tool_time():
+    tool = "7127 往竹山：未發車（預計 17:50）"
+    assert check_reply([], "搭7127的話，約17點50分到這站。", context(tool, user="我想要去清水溪")) is None
+    assert check_reply([], "搭7127的話，約17點55分到這站。", context(tool, user="我想要去清水溪")) == "unknown_time"
