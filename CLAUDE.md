@@ -24,7 +24,7 @@
 ```bash
 cd backend
 uv sync
-uv run uvicorn api:app --reload --port 8000
+uv run uvicorn api:app --reload --port 8000 --timeout-graceful-shutdown 2
 uv run pytest
 uv run ruff check .
 

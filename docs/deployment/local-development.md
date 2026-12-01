@@ -37,7 +37,7 @@ process-compose 的本機設定（例如 `PC_PORT_NUM`）放在 `.pc_env`，已�
 分別在兩個終端機執行：
 
 ```bash
-cd backend && uv sync && uv run uvicorn api:app --reload --port 8000
+cd backend && uv sync && uv run uvicorn api:app --reload --port 8000 --timeout-graceful-shutdown 2
 ```
 
 ```bash

@@ -35,7 +35,10 @@ processes:
 
   backend:
     working_dir: backend
-    command: uv run uvicorn api:app --reload --port 8000
+    # Open departure SSE streams only end in the app's shutdown hook, which
+    # uvicorn runs after connections close — without a timeout every --reload
+    # hangs at "Waiting for connections to close" while a kiosk page is open.
+    command: uv run uvicorn api:app --reload --port 8000 --timeout-graceful-shutdown 2
     depends_on:
       setup-backend:
         condition: process_completed_successfully
