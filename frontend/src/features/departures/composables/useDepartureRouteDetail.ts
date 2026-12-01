@@ -33,5 +33,7 @@ export function useDepartureRouteDetail(routeCode: Ref<string>) {
   })
   const directions = computed(() => detail.value?.directions ?? [])
 
-  return { detail, directions, isLoading, errorMessage }
+  const updatedAt = computed(() => query.dataUpdatedAt.value)
+
+  return { detail, directions, isLoading, errorMessage, updatedAt }
 }

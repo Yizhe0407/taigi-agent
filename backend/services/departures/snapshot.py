@@ -82,12 +82,15 @@ class RouteStopDetail:
     status_text: str
     minutes: int | None
     scheduled_time: str | None
+    # Plate of the bus this stop's estimate is for; matches ``RouteBus.vehicle_id``.
+    car_id: str | None = None
 
 
 @dataclass(frozen=True)
 class RouteBus:
     seq: int
     arriving: bool
+    vehicle_id: str
 
 
 @dataclass(frozen=True)
@@ -136,6 +139,7 @@ def _stop_detail_from_row(stop: RouteStopEstimate, kiosk_stop_name: str, now: da
         status_text=c.status_text,
         minutes=c.minutes,
         scheduled_time=c.scheduled_time,
+        car_id=stop.vehicle_id or None,
     )
 
 
@@ -205,7 +209,8 @@ async def build_departure_snapshot(
 def _buses(positions: list[BusPosition] | None, direction: Direction) -> tuple[RouteBus, ...] | None:
     if positions is None:
         return None
-    return tuple(sorted((RouteBus(seq=p.sequence, arriving=p.arriving) for p in positions if p.direction == direction), key=lambda b: b.seq))
+    buses = (RouteBus(seq=p.sequence, arriving=p.arriving, vehicle_id=p.vehicle_id) for p in positions if p.direction == direction)
+    return tuple(sorted(buses, key=lambda b: b.seq))
 
 
 async def build_route_detail(

@@ -110,11 +110,13 @@ class RouteStopDetailResponse(DepartureResponseModel):
     status_text: str = Field(alias="statusText")
     minutes: int | None
     scheduled_time: str | None = Field(alias="scheduledTime")
+    car_id: str | None = Field(alias="carId")
 
 
 class RouteBusResponse(DepartureResponseModel):
     seq: int
     arriving: bool
+    vehicle_id: str = Field(alias="vehicleId")
 
 
 class RouteDirectionDetailResponse(DepartureResponseModel):

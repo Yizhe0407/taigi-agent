@@ -115,9 +115,10 @@ def _departure_route_detail() -> DepartureRouteDetail:
                         status_text="約 4 分鐘後",
                         minutes=4,
                         scheduled_time=None,
+                        car_id="KKA-001",
                     ),
                 ),
-                buses=(RouteBus(seq=1, arriving=True),),
+                buses=(RouteBus(seq=1, arriving=True, vehicle_id="KKA-001"),),
             ),
         ),
     )
@@ -270,6 +271,7 @@ def test_get_departure_route_detail_returns_structured_stops(monkeypatch):
                         "statusText": "即將到站",
                         "minutes": 0,
                         "scheduledTime": None,
+                        "carId": None,
                     },
                     {
                         "seq": 2,
@@ -278,9 +280,10 @@ def test_get_departure_route_detail_returns_structured_stops(monkeypatch):
                         "statusText": "約 4 分鐘後",
                         "minutes": 4,
                         "scheduledTime": None,
+                        "carId": "KKA-001",
                     },
                 ],
-                "buses": [{"seq": 1, "arriving": True}],
+                "buses": [{"seq": 1, "arriving": True, "vehicleId": "KKA-001"}],
             },
         ],
     }

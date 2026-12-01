@@ -60,7 +60,7 @@ backend/
 - `api/__init__.py`：FastAPI app、CORS、router include、telemetry setup，以及全域 request body middleware。POST/PUT/PATCH 預設上限 64 KB；`/api/asr` 含 multipart overhead 上限 26 MB，chunked body 也在串流接收時累計並回 413。
 - `api/admin.py`：`/api/admin/kiosk`（GET/PUT）與 `/api/admin/stops`（GET）；寫入採 `ADMIN_TOKEN` fail-closed 驗證，且只接受站名與方向。座標由後端 stop catalog 的主要群集計算，不能由前端覆寫。
 - `api/chat.py`：`/api/chat/*`，SQLite-backed `ChatSessionStore`。`respond_in_session_stream` 為唯一實作路徑（voice 與 SSE 共用）；`chat_store_operation()` 是 store 的公開存取點：它取一個 lease 綁住當前 store generation，voice（`api/voice.py`、`voice/agent_processor.py`）與 SSE 都經它取得同一個 store，不跨層 import 底線符號；lifespan 以 `startup_store()`／`close_store()` 管理 generation，關閉會等所有 lease 交還。`PUT /api/chat/sessions/{id}` 以 client-owned UUID 冪等建立 session；`POST /api/chat/sessions/{id}/messages/stream` 以 SSE 推 `{display}`/`{delta}`/`{done}`/`{error}` 事件；`{display}` 是這一輪要顯示的畫面資料（見 `services/departures/display.py`），先於第一段文字送出，之後只在工具結果改變畫面時再送。
-- `api/departures.py`：`/api/departures/here` 與路線詳情（每個方向帶站序、各站 ETA 與 `buses` 車輛位置，`buses` 為 null 表示位置暫時查不到）；`GET /api/departures/stream` SSE 推播，warmup 刷新快取後喚醒連線推最新 snapshot，40 秒沒動靜就自己刷新兜底。兩個 GET 端點刻意不掛 RateLimit：它們是 Kiosk 自己的高頻主路徑，讀的是 provider 快取（見「快取」），不會每次都打上游。
+- `api/departures.py`：`/api/departures/here` 與路線詳情（每個方向帶站序、各站 ETA 與該 ETA 所屬車牌 `carId`，以及 `buses` 車輛位置與車牌 `vehicleId`，`buses` 為 null 表示位置暫時查不到）；`GET /api/departures/stream` SSE 推播，warmup 刷新快取後喚醒連線推最新 snapshot，40 秒沒動靜就自己刷新兜底。兩個 GET 端點刻意不掛 RateLimit：它們是 Kiosk 自己的高頻主路徑，讀的是 provider 快取（見「快取」），不會每次都打上游。
 - `api/route_plans.py`：`/api/route-plans` 與 `/api/kiosk`（含 direction）。
 - `api/bike.py`：`/api/bike/*`。
 - `api/asr.py`：`/api/asr` proxy，config 讀取與 upstream 呼叫委派給 `providers/asr.py`（文字模式與語音模組共用）；音檔以 1 MB chunk 讀取，實際檔案內容上限 25 MB。
@@ -130,7 +130,7 @@ frontend/
 ```
 
 - `App.vue`：Kiosk shell，只放 router view。
-- `features/departures/`：資料以 `EventSource`（`/api/departures/stream`）為主，斷線時自動降級為輪詢。開啟語音後，格線改成左窄右寬，左欄換成小芸（從「讓小芸幫您」按鈕展開），右欄換成 `VoiceStage`：上方是下一班資訊條，下方依 `composables/useStage.ts` 顯示列表、列表標亮或焦點路線。焦點路線（`StageFocus`）一次畫一條路線的直式站序，列數依欄高決定，摺疊、終點與車輛位置的規則在 `utils/stage-line.ts`；同一段對話提到的其他車排成籤，點籤切換焦點。`useStage` 先收著這一輪的 `display`，第一句字幕開播才套用；插話時焦點變淡、還沒講的丟掉；追問時新車加成籤並取得焦點。對話中按「規劃路線」會先結束對話再跳頁。
+- `features/departures/`：資料以 `EventSource`（`/api/departures/stream`）為主，斷線時自動降級為輪詢。開啟語音後，格線改成左窄右寬，左欄換成小芸（從「讓小芸幫您」按鈕展開），右欄換成 `VoiceStage`：上方是下一班資訊條，下方依 `composables/useStage.ts` 顯示列表、列表標亮或焦點路線。焦點路線（`StageFocus`）左半是答案、右半是一條路線的直式站序，列數依欄高決定；摺疊、終點、車輛位置描述與下車時刻（以車牌比對預估時間屬於哪台車）的規則在 `utils/stage-line.ts`；同一段對話提到的其他車排成籤，點籤切換焦點。`useStage` 先收著這一輪的 `display`，第一句字幕開播才套用；插話時焦點變淡、還沒講的丟掉；追問時新車加成籤並取得焦點。對話中按「規劃路線」會先結束對話再跳頁。
 - `features/route-planner/`：destination picker、路線規劃 request、指定時間 wheel、公共自行車圖層；地圖顯示當前站牌名稱與方向。
 - `features/admin/`：token 僅保存於目前瀏覽器 `sessionStorage`。地圖搜尋選站與方向後，由後端驗證站名並套用 canonical 座標。
 - `features/agent-chat/`：小芸的對話 session 管理，整合 WebRTC 語音串流、字幕、共用對話上下文，並保留 REST fallback。`AgentColumn` 填滿首頁左欄；左上聊天圖示打開文字對話，右上結束對話，字幕旁是規劃路線。Live2D 表情由 `live2d/expressionStates.ts` 依對話狀態切換。

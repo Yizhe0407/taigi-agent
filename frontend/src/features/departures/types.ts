@@ -49,12 +49,15 @@ export type RouteStopDetail = {
   statusText: string
   minutes: number | null
   scheduledTime: string | null
+  /** Plate of the bus this stop's estimate is for; matches `RouteBus.vehicleId`. */
+  carId: string | null
 }
 
 export type RouteBus = {
   seq: number
   /** Pulling in to (or standing at) `seq`; false once it has left for the next stop. */
   arriving: boolean
+  vehicleId: string
 }
 
 export type RouteDirectionDetail = {

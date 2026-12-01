@@ -1217,7 +1217,7 @@ def test_route_detail_carries_bus_positions(use_provider):
             route_info={"201": {"id": "201", "go_dest": "斗六火車站", "back_dest": "雲林科技大學"}},
             route_estimate=[
                 {"direction": 0, "stop_sequence": 1, "stop_name": "雲林科技大學", "stop_status": 0, "estimate_seconds": 0},
-                {"direction": 0, "stop_sequence": 2, "stop_name": "斗六火車站", "stop_status": 0, "estimate_seconds": 600},
+                {"direction": 0, "stop_sequence": 2, "stop_name": "斗六火車站", "stop_status": 0, "estimate_seconds": 600, "car_id": "AAA-1"},
             ],
             bus_positions=[
                 BusPosition("201", Direction.OUTBOUND, "AAA-1", 2, "斗六火車站", False),
@@ -1226,7 +1226,9 @@ def test_route_detail_carries_bus_positions(use_provider):
         )
     )
     detail = asyncio.run(departures.build_route_detail("201", "雲林科技大學"))
-    assert detail.directions[0].buses == (RouteBus(seq=2, arriving=False),)
+    assert detail.directions[0].buses == (RouteBus(seq=2, arriving=False, vehicle_id="AAA-1"),)
+    # The stop's estimate names its bus, so the screen can tell whose time it is.
+    assert [stop.car_id for stop in detail.directions[0].stops] == [None, "AAA-1"]
 
 
 def test_route_detail_without_positions_still_answers(use_provider):
